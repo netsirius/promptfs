@@ -13,7 +13,7 @@ Task numbers here predate the issues and are offset by one — use this table:
 | 3 · Frontmatter split | [#2](https://github.com/netsirius/promptfs/issues/2) | done |
 | 4 · The compiled prompt | [#3](https://github.com/netsirius/promptfs/issues/3) | done |
 | 5 · Undefined and missing-input policy | [#4](https://github.com/netsirius/promptfs/issues/4) | done |
-| 6 · Router | [#5](https://github.com/netsirius/promptfs/issues/5) | todo |
+| 6 · Router | [#5](https://github.com/netsirius/promptfs/issues/5) | partial — bucketing done ([#17](https://github.com/netsirius/promptfs/pull/17)), ruleset open |
 | 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | todo |
 | 8 · axum | [#7](https://github.com/netsirius/promptfs/issues/7) | todo |
 | 9 · Fixtures and tests | [#8](https://github.com/netsirius/promptfs/issues/8) | todo |
@@ -27,7 +27,8 @@ writes the types, the signatures, the doc comments and a failing test, leaves ex
 A task marked `Owner: agent` is implemented end to end, its status flipped to `done`, and
 committed.
 
-Status values: `todo` · `scaffolded` (gap waiting on Héctor) · `done`.
+Status values: `todo` · `scaffolded` (gap waiting on Héctor) · `partial` (part merged, rest
+named in the task) · `done`.
 
 **Why the split is where it is.** Gaps are placed one per *concept*, not one per task. Once
 the ownership lesson lands in task 4, the `Arc<AppState>` in task 8 is the same pattern and
@@ -190,7 +191,7 @@ Tell the agent which, and why. It writes the code.
 
 ### 6 · Router — weighted, seeded, deterministic
 
-**Owner:** Héctor  ·  **Status:** todo
+**Owner:** Héctor  ·  **Status:** partial
 **Crate:** `promptfs-core` · **Invariants:** 4 · **Depends on:** 2
 
 Given a ruleset, a prompt, an environment and a routing key, pick a target ref.
@@ -215,6 +216,16 @@ ref, repeated — separates them. Write that assertion first.
 
 **Done when:** stability holds over repeated calls; a 90/10 split lands within tolerance over
 10k distinct keys; a non-50/50 split is covered so off-by-one bucketing is visible.
+
+**Progress.** The bucketing gap is closed by [#17](https://github.com/netsirius/promptfs/pull/17):
+`Deployment::pick` in `route.rs`, FNV-1a over address and key (D-030), with every done-when
+item above covered by tests. Still open, and the reason [#5](https://github.com/netsirius/promptfs/issues/5)
+stays open:
+
+- `Ruleset`: prompt address → `Deployment` for one environment, a prompt absent from it not
+  served (D-023), plus deserializing `deployments.yaml` into it. Blocked on the `strategy`
+  value: `canary` or `weighted`.
+- A newtype for the prompt address, which `Deployment::new` still takes as `&str`.
 
 ---
 
