@@ -14,7 +14,7 @@ Task numbers here predate the issues and are offset by one — use this table:
 | 4 · The compiled prompt | [#3](https://github.com/netsirius/promptfs/issues/3) | done |
 | 5 · Undefined and missing-input policy | [#4](https://github.com/netsirius/promptfs/issues/4) | done |
 | 6 · Router | [#5](https://github.com/netsirius/promptfs/issues/5) | todo |
-| 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | todo |
+| 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | scaffolded |
 | 8 · axum | [#7](https://github.com/netsirius/promptfs/issues/7) | todo |
 | 9 · Fixtures and tests | [#8](https://github.com/netsirius/promptfs/issues/8) | todo |
 
@@ -220,7 +220,7 @@ ref, repeated — separates them. Write that assertion first.
 
 ### 7 · git2 — bare repo reads and ref resolution
 
-**Owner:** Héctor, agent writes everything around it  ·  **Status:** todo
+**Owner:** Héctor, agent writes everything around it  ·  **Status:** scaffolded
 **Crate:** `promptfs-server` · **Invariants:** 1 · **Depends on:** 1
 
 Open a bare repo, resolve a fully-qualified ref to a commit, read a blob by path.

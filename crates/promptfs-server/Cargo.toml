@@ -8,3 +8,11 @@ repository.workspace = true
 
 [dependencies]
 promptfs-core = { path = "../promptfs-core" }
+# Default features are already empty in 0.21: no `https`, no `ssh`, so no OpenSSL. Phase 1
+# only reads local bare clones; fetching arrives with webhooks (invariant 5) and adds them.
+git2 = "0.21"
+thiserror = "2.0"
+
+[dev-dependencies]
+# Fixture repos are built in a temporary directory so a failing test leaves nothing behind.
+tempfile = "3.27"
