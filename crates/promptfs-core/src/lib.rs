@@ -13,6 +13,7 @@
 //! - **The minijinja `Environment` is built here, once**, autoescape explicitly off.
 
 pub mod compile;
+pub mod deployments;
 pub mod error;
 pub mod meta;
 pub mod parse;
@@ -22,6 +23,7 @@ pub mod route;
 mod fixtures;
 
 pub use compile::CompiledPrompt;
+pub use deployments::{DEPLOYMENTS_PATH, Deployments, DeploymentsError, ResolveError, Ruleset};
 pub use error::PromptError;
 pub use meta::PromptMeta;
 pub use parse::split_frontmatter;

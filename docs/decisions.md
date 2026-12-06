@@ -705,3 +705,29 @@ keys, even when the weights are unchanged.
 
 **Would invalidate this:** a measured distribution problem on real routing keys — which would
 mean a new hash behind a new bundle format version, never a silent swap.
+
+---
+
+## D-031 · `deployments.yaml` loads whole or not at all, and refuses what it cannot read
+
+**Date:** 2026-12-06 · **Status:** proposed · **Touches:** managed-repo contract, invariant 4, D-021, D-023
+
+`Deployments::parse` turns the file into one `Ruleset` per environment, keyed by prompt address.
+Any defect fails the whole file: invalid YAML, a missing `targets` or `weight`, a bare ref, an
+environment with no weight, an unknown `strategy`, or a key declared twice at any level. Unknown
+*fields* are still tolerated, as in prompt frontmatter (D-021). `strategy` is optional and accepts
+`weighted` and `canary`, which name the same algorithm.
+
+**Rejected:** loading the valid entries and dropping the broken ones, as the bundle does for a
+prompt that fails to compile. Reading an unknown `strategy` as `weighted`. Accepting a repeated
+key, which is what `serde_yaml_ng` does by default — the last one silently wins.
+
+**Why:** the bundle isolates one broken *prompt* because the rest are independent; a routing table
+is not. Dropping one entry turns a typo in a canary line into that prompt being unserved in
+production (D-023), while rejecting the file leaves the last good ruleset serving and puts the
+error in the webhook response and Studio. An unknown strategy is D-021's own exception: a field
+whose meaning an old reader would silently get wrong. A repeated `production:` is the same failure
+with no version skew at all — the author sees two entries and the router obeys one.
+
+**Would invalidate this:** repositories large enough that one team's typo blocking another team's
+rollout is real friction. The answer then is per-namespace files, not partial loading.
