@@ -39,3 +39,22 @@ jobs:
       # a dependency with I/O, threads or a C library from slipping in unnoticed (invariant 8).
       - name: cargo build promptfs-core for wasm32
         run: cargo build -p promptfs-core --target wasm32-unknown-unknown --locked
+
+  python:
+    name: python sdk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The oldest CPython the abi3 wheel claims: a 3.10+ idiom in the SDK fails here first.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - name: build and test the wheel
+        working-directory: sdks/python
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet maturin
+          .venv/bin/maturin develop --extras test
+          .venv/bin/python -m pytest -q tests

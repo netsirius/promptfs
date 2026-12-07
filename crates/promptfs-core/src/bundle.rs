@@ -256,6 +256,8 @@ enum LoadedPrompt {
 struct LoadedTarget {
     commit: String,
     blob: String,
+    /// Kept for the result's `source` escape hatch (architecture §5.3).
+    source: String,
     compiled: CompiledPrompt,
 }
 
@@ -330,6 +332,7 @@ impl LoadedBundle {
                     git_ref: target.git_ref.as_str(),
                     commit: &loaded_target.commit,
                     blob: &loaded_target.blob,
+                    source: &loaded_target.source,
                     bundle_version: &self.version,
                     compiled: &loaded_target.compiled,
                 })
@@ -364,6 +367,7 @@ fn load_deployed(address: &str, deployed: DeployedPrompt) -> Result<LoadedPrompt
         targets.push(LoadedTarget {
             commit: target.commit,
             blob: target.blob,
+            source: target.source,
             compiled,
         });
     }
@@ -383,6 +387,8 @@ pub struct Resolved<'a> {
     pub git_ref: &'a str,
     pub commit: &'a str,
     pub blob: &'a str,
+    /// The raw prompt file. An escape hatch with no guarantees past this point.
+    pub source: &'a str,
     pub bundle_version: &'a str,
     compiled: &'a CompiledPrompt,
 }
