@@ -60,7 +60,7 @@ pub struct Message {
 const DEFAULT_ROLE: Role = Role::User;
 
 /// What the caller's NULs become. Visible, so a stripped byte is noticed rather than silent.
-const REPLACEMENT: &str = "\u{FFFD}";
+pub(crate) const REPLACEMENT: &str = "\u{FFFD}";
 
 /// The value `role("…")` returns. Prints as its marker wherever it is printed — directly, from
 /// a macro, or concatenated — because only the author can call `role()`.

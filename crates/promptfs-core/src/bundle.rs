@@ -17,6 +17,7 @@ use thiserror::Error;
 use crate::compile::CompiledPrompt;
 use crate::deployments::{ResolveError, Ruleset};
 use crate::error::PromptError;
+use crate::knowledge::concept_path;
 use crate::message::Message;
 use crate::meta::PromptMeta;
 use crate::route::{Condition, Deployment, GitRef, RouteAttributes, RoutingKey, Target, fnv1a_64};
@@ -79,6 +80,10 @@ pub struct BundleTarget {
     /// which is what lets telemetry compare prompts rather than commits.
     pub blob: String,
     pub source: String,
+    /// The OKF concepts the source names with `knowledge()`, id → concept file, read at
+    /// `commit` (D-049). Absent when it names none, so older bundles keep their shape.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub knowledge: BTreeMap<String, String>,
 }
 
 /// Why a prompt did not make it into the bundle. Names the file and, where there is one, the
@@ -100,6 +105,16 @@ pub struct SourceAt {
     pub source: String,
 }
 
+/// The caller's Git layer: the core decides what to read, the caller reads it (D-037).
+pub trait SourceReader {
+    /// Resolves `git_ref` and reads `path` there, or says in one line why it could not.
+    fn read(&mut self, git_ref: &GitRef, path: &str) -> Result<SourceAt, String>;
+
+    /// Reads `path` at `commit`, one that [`read`](Self::read) returned: a prompt's concepts
+    /// come from its own commit, never from wherever its ref has moved since (D-049).
+    fn read_at_commit(&mut self, commit: &str, path: &str) -> Result<String, String>;
+}
+
 /// The control ref's commit: where `deployments.yaml` was read.
 #[derive(Debug, Clone, Copy)]
 pub struct ControlCommit<'a> {
@@ -115,18 +130,18 @@ pub fn prompt_path(address: &str) -> String {
 
 /// Builds one environment's bundle.
 ///
-/// `read(git_ref, path)` is the caller's Git layer: it resolves the ref and reads the file, or
-/// says in one line why it could not. Every target is compiled here, so a bundle that leaves
-/// this function never carries a source that fails to compile.
-pub fn build_bundle<F>(ruleset: &Ruleset, control: ControlCommit<'_>, mut read: F) -> Bundle
-where
-    F: FnMut(&GitRef, &str) -> Result<SourceAt, String>,
-{
+/// `reader` is the caller's Git layer. Every target is compiled here, with its concepts, so a
+/// bundle that leaves this function never carries a source that fails to compile.
+pub fn build_bundle<R: SourceReader>(
+    ruleset: &Ruleset,
+    control: ControlCommit<'_>,
+    mut reader: R,
+) -> Bundle {
     let prompts = ruleset
         .deployments()
         .map(|(address, deployment)| {
             let path = prompt_path(address);
-            let built = match build_deployed(deployment, &path, &mut read) {
+            let built = match build_deployed(deployment, &path, &mut reader) {
                 Ok(deployed) => BundlePrompt::Deployed(deployed),
                 Err(error) => BundlePrompt::Broken { error },
             };
@@ -147,14 +162,11 @@ where
 
 /// The deployment with every target read and compiled: the default targets, then each rule's.
 /// The first failure breaks the whole prompt.
-fn build_deployed<F>(
+fn build_deployed(
     deployment: &Deployment,
     path: &str,
-    read: &mut F,
-) -> Result<DeployedPrompt, BrokenPrompt>
-where
-    F: FnMut(&GitRef, &str) -> Result<SourceAt, String>,
-{
+    read: &mut impl SourceReader,
+) -> Result<DeployedPrompt, BrokenPrompt> {
     let targets = build_targets(deployment.targets(), path, read)?;
     let mut rules = Vec::with_capacity(deployment.rules().len());
     for rule in deployment.rules() {
@@ -181,28 +193,34 @@ where
 }
 
 /// Each target read and compiled, in declaration order; the first failure breaks the prompt.
-fn build_targets<F>(
+fn build_targets(
     declared: &[Target],
     path: &str,
-    read: &mut F,
-) -> Result<Vec<BundleTarget>, BrokenPrompt>
-where
-    F: FnMut(&GitRef, &str) -> Result<SourceAt, String>,
-{
+    reader: &mut impl SourceReader,
+) -> Result<Vec<BundleTarget>, BrokenPrompt> {
     let mut targets = Vec::with_capacity(declared.len());
     for Target { git_ref, weight } in declared {
-        let at = read(git_ref, path).map_err(|message| BrokenPrompt {
+        let at = reader.read(git_ref, path).map_err(|message| BrokenPrompt {
             file: path.to_string(),
             line: None,
             message: format!("{}: {message}", git_ref.as_str()),
         })?;
-        CompiledPrompt::compile(path, &at.source).map_err(|error| broken(path, &error))?;
+        let mut knowledge = BTreeMap::new();
+        CompiledPrompt::compile_with(path, &at.source, |id| {
+            let text = reader
+                .read_at_commit(&at.commit, &concept_path(id))
+                .map_err(|message| format!("{}: {message}", git_ref.as_str()))?;
+            knowledge.insert(id.to_string(), text.clone());
+            Ok(text)
+        })
+        .map_err(|error| broken(path, &error))?;
         targets.push(BundleTarget {
             git_ref: git_ref.as_str().to_string(),
             weight: *weight,
             commit: at.commit,
             blob: at.blob,
             source: at.source,
+            knowledge,
         });
     }
     Ok(targets)
@@ -239,6 +257,12 @@ fn content_version(bundle: &Bundle) -> String {
                         field(&target.commit);
                         field(&target.blob);
                         field(&target.source);
+                        // Only when present, so a bundle without concepts keeps its version.
+                        for (id, concept) in &target.knowledge {
+                            field("knowledge");
+                            field(id);
+                            field(concept);
+                        }
                     }
                 };
                 targets(&deployed.targets, &mut field);
@@ -445,8 +469,14 @@ fn load_deployed(address: &str, deployed: DeployedPrompt) -> Result<LoadedPrompt
         let mut route = Vec::with_capacity(declared.len());
         for target in declared {
             let git_ref = GitRef::parse(&target.git_ref).map_err(|e| fail(e.to_string()))?;
-            let compiled =
-                CompiledPrompt::compile(&path, &target.source).map_err(|e| broken(&path, &e))?;
+            let compiled = CompiledPrompt::compile_with(&path, &target.source, |id| {
+                target
+                    .knowledge
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| format!("{} is not in this bundle", concept_path(id)))
+            })
+            .map_err(|e| broken(&path, &e))?;
             route.push(Target {
                 git_ref,
                 weight: target.weight,
@@ -584,9 +614,32 @@ deployments:
         }
     }
 
+    /// A table of files at refs, and of concepts at commits.
+    struct Table<F>(F);
+
+    impl<F: FnMut(&GitRef, &str) -> Result<SourceAt, String>> SourceReader for Table<F> {
+        fn read(&mut self, git_ref: &GitRef, path: &str) -> Result<SourceAt, String> {
+            (self.0)(git_ref, path)
+        }
+
+        fn read_at_commit(&mut self, commit: &str, path: &str) -> Result<String, String> {
+            match (commit, path) {
+                ("ddd", "knowledge/billing/refunds.md") => Ok(REFUNDS_AT_DDD.into()),
+                _ => Err(format!("{path} is not at {commit}")),
+            }
+        }
+    }
+
+    const REFUNDS_AT_DDD: &str =
+        "---\ntype: policy\nverified: [{by: human:ana}]\n---\n\nRefunds within 30 days.\n";
+
     fn built() -> Bundle {
         let deployments = Deployments::parse(DEPLOYMENTS).unwrap();
-        build_bundle(deployments.ruleset("production").unwrap(), CONTROL, read)
+        build_bundle(
+            deployments.ruleset("production").unwrap(),
+            CONTROL,
+            Table(read),
+        )
     }
 
     #[test]
@@ -634,11 +687,15 @@ deployments:
         assert!(built().version.starts_with("fnv1a64:"));
         let deployments = Deployments::parse(DEPLOYMENTS).unwrap();
         let ruleset = deployments.ruleset("production").unwrap();
-        let edited = build_bundle(ruleset, CONTROL, |git_ref, path| {
-            let mut at = read(git_ref, path)?;
-            at.source.push(' ');
-            Ok(at)
-        });
+        let edited = build_bundle(
+            ruleset,
+            CONTROL,
+            Table(|git_ref: &GitRef, path: &str| {
+                let mut at = read(git_ref, path)?;
+                at.source.push(' ');
+                Ok(at)
+            }),
+        );
         assert_ne!(edited.version, built().version);
     }
 
@@ -817,7 +874,11 @@ deployments:
 
     fn segmented() -> Bundle {
         let deployments = Deployments::parse(SEGMENTED).unwrap();
-        build_bundle(deployments.ruleset("production").unwrap(), CONTROL, read)
+        build_bundle(
+            deployments.ruleset("production").unwrap(),
+            CONTROL,
+            Table(read),
+        )
     }
 
     #[test]
@@ -865,5 +926,84 @@ deployments:
             .unwrap_err()
             .to_string();
         assert!(error.contains("strategy `bandit`"), "{error}");
+    }
+    const WITH_KNOWLEDGE: &str = "\
+deployments:
+  support/refunds:
+    environments:
+      production:
+        targets:
+          - { ref: heads/kb, weight: 1 }
+  support/strict:
+    environments:
+      production:
+        targets:
+          - { ref: heads/strict, weight: 1 }
+";
+
+    const REFUNDS: &str = "---\nname: refunds\n---\nPolicy:\n{{ knowledge(\"billing/refunds\", \"human-reviewed\") }}\n";
+    const STRICT: &str = "---\nname: strict\n---\n\n{{ knowledge(\"billing/faq\") }}\n";
+
+    fn with_knowledge() -> Bundle {
+        let deployments = Deployments::parse(WITH_KNOWLEDGE).unwrap();
+        let read = |git_ref: &GitRef, path: &str| match (git_ref.as_str(), path) {
+            ("heads/kb", "prompts/support/refunds.prompt.md") => Ok(SourceAt {
+                commit: "ddd".into(),
+                blob: "b4".into(),
+                source: REFUNDS.into(),
+            }),
+            ("heads/strict", "prompts/support/strict.prompt.md") => Ok(SourceAt {
+                commit: "eee".into(),
+                blob: "b5".into(),
+                source: STRICT.into(),
+            }),
+            _ => Err("no such file at this ref".into()),
+        };
+        build_bundle(
+            deployments.ruleset("production").unwrap(),
+            CONTROL,
+            Table(read),
+        )
+    }
+
+    #[test]
+    fn a_target_ships_the_concepts_it_names_read_at_its_commit() {
+        let bundle = with_knowledge();
+        let BundlePrompt::Deployed(prompt) = &bundle.prompts["support/refunds"] else {
+            panic!("refunds is deployed");
+        };
+        assert_eq!(
+            prompt.targets[0].knowledge["billing/refunds"],
+            REFUNDS_AT_DDD
+        );
+        let loaded = LoadedBundle::load(bundle).unwrap();
+        let resolved = loaded
+            .resolve("support/refunds", RoutingKey::new("k"))
+            .unwrap();
+        assert_eq!(
+            resolved.render(context! {}).unwrap(),
+            "Policy:\nRefunds within 30 days.\n"
+        );
+    }
+
+    #[test]
+    fn a_concept_missing_at_the_commit_breaks_only_its_prompt() {
+        let BundlePrompt::Broken { error } = &with_knowledge().prompts["support/strict"] else {
+            panic!("strict is broken");
+        };
+        assert_eq!(error.line, Some(5));
+        assert!(
+            error.message.contains("knowledge/billing/faq.md"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("heads/strict"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_bundle_without_concepts_has_no_knowledge_field() {
+        let json = serde_json::to_value(built()).unwrap();
+        let target = &json["prompts"]["support/classifier"]["targets"][0];
+        assert!(target.get("knowledge").is_none());
     }
 }

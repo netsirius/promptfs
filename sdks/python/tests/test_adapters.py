@@ -133,3 +133,12 @@ def test_routing_attributes_select_a_segment_and_the_experiment_travels():
 
     with pytest.raises(TypeError):
         client.render("support/classifier", routing_key="k", routing_attributes={"plan": 1}, user_input="x")
+
+
+def test_a_target_renders_the_knowledge_it_ships_with():
+    data = json.loads(make_client_bundle())
+    target = data["prompts"]["support/classifier"]["targets"][0]
+    target["source"] = '---\nname: classifier\n---\nPolicy: {{ knowledge("billing/refunds") }}'
+    target["knowledge"] = {"billing/refunds": "---\ntype: policy\n---\n30 days.\n"}
+    client = Client(bundle=json.dumps(data).encode())
+    assert client.render("support/classifier", routing_key="k").body == "Policy: 30 days."

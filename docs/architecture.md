@@ -158,6 +158,8 @@ my-prompt-repository/
 │   │   └── classifier.eval.yaml
 │   └── sales/
 │       └── email_writer.prompt.md
+├── knowledge/                 # OKF concepts, inserted with knowledge() (D-049)
+│   └── billing/refunds.md
 └── config.yaml                # Global provider options (OpenAI, Anthropic)
 ```
 
@@ -199,6 +201,27 @@ inputs:
 {{ role("system") }}
 You are a support agent. Answer briefly.
 {{ history(turns) }}
+{{ role("user") }}
+{{ question }}
+```
+
+**Knowledge (D-049).** `{{ knowledge("billing/refunds") }}` inserts the body of the Open
+Knowledge Format concept `knowledge/billing/refunds.md`, without its frontmatter or surrounding
+blank lines. The concept is read at the prompt's own commit, so a prompt version ships with the
+knowledge it was reviewed with. A second argument sets the lowest trust tier the prompt accepts,
+derived from the concept's `verified` entries as OKF defines them:
+`knowledge("billing/refunds", "human-reviewed")` fails `check` and the bundle build while no
+`human:` actor has verified the concept. Both arguments are string literals, so the concepts a
+prompt uses are known without rendering it.
+
+```markdown
+---
+name: refunds
+inputs: [question]
+---
+{{ role("system") }}
+Answer within this policy:
+{{ knowledge("billing/refunds", "human-reviewed") }}
 {{ role("user") }}
 {{ question }}
 ```
@@ -349,7 +372,8 @@ The request carries a bearer token scoped to that environment (D-026), and an en
       "strategy": "weighted",
       "targets": [
         { "ref": "tags/v1.2.0", "weight": 90, "commit": "…", "blob": "…", "source": "---\nname:…" },
-        { "ref": "heads/exp",   "weight": 10, "commit": "…", "blob": "…", "source": "---\nname:…" }
+        { "ref": "heads/exp",   "weight": 10, "commit": "…", "blob": "…", "source": "---\nname:…",
+          "knowledge": { "billing/refunds": "---\ntype: policy\n…" } }  // only when used (D-049)
       ]
     },
     "support/broken": {
@@ -361,7 +385,7 @@ The request carries a bearer token scoped to that environment (D-026), and an en
 ```
 
 **Built and loaded by the core.** `promptfs_core::build_bundle` turns a ruleset into this
-document, given a closure that reads one file at one ref; the server and `promptfs bundle`
+document, given a `SourceReader` that reads one file at one ref, and a concept at a target's commit; the server and `promptfs bundle`
 supply the Git reads and nothing else, so they cannot build different bundles (D-037).
 `LoadedBundle::load` is the SDK's half: it compiles every target once and resolves a prompt
 and a routing key to the compiled target plus its identity, with the `promptfs.*` telemetry

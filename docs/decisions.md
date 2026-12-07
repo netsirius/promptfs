@@ -1452,3 +1452,55 @@ alone cannot express, and the strategy document scheduled them for v0.4.
 **Would invalidate this:** a need for percentage rollouts inside a segment keyed by something
 other than the routing key, or for overlapping experiments. Then a rule grows its own key or
 experiment, additively.
+
+---
+
+## D-049 · `knowledge()`: OKF concepts read at the prompt's commit, named by literals
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-040, D-037, D-008, managed-repo contract
+
+D-040 scheduled `{{ knowledge("path/concept") }}` for v0.4. This is its shape.
+
+- **Where concepts live.** `knowledge/<id>.md`, where the id is the path without `.md`, as OKF
+  defines a concept id. An id is plain relative path segments, and OKF's reserved `index` and `log`
+  are refused. A concept needs what OKF requires: frontmatter with a non-empty `type`. Everything
+  else in the frontmatter is ignored.
+- **What is inserted.** The body, without its frontmatter and without the blank lines around it.
+  The template author decides the spacing around the call. A NUL becomes U+FFFD, as caller data
+  does, so a concept cannot forge a role (D-035).
+- **Which commit.** The prompt's own commit. The bundle builder reads the concept at the commit the
+  target resolved to, never at the control ref or the tip. `check`, `render`, `eval` and `diff`
+  read it from the same working tree as the prompt. A concept edit reaches production through a
+  new prompt ref, reviewed by the same `diff` as a prompt edit.
+- **Literals only.** `knowledge()` takes the id, and optionally a tier, as string literals. A scan of
+  the body's `{{ }}` and `{% %}` tags finds every call before anything renders. That is how the
+  builder reads exactly those files, and how `check` fails on a missing one. A dynamic argument
+  is a compile error with its line, not a render-time hole.
+- **Trust tiers.** A second argument names the weakest tier accepted: `unverified`,
+  `machine-confirmed` or `human-reviewed`. The tier is derived from the concept's `verified`
+  entries as OKF defines it: any `human:` actor makes it human-reviewed. A concept below the tier
+  asked fails the compile, so it fails `check`, and the bundle ships that prompt as broken (D-007).
+- **The bundle.** Each target gains `knowledge`, a map from id to concept file. It is present only
+  when the source calls `knowledge()`, so existing bundles keep their bytes and their version.
+  An older SDK has no `knowledge` function, so that prompt's renders fail with an unknown function
+  error. It never renders the prompt with the policy missing.
+- **The core's reads.** `build_bundle` takes a `SourceReader` with two reads: a file at a ref, and
+  a file at a commit. The core still does no I/O. It decides what to read, and the caller reads
+  it.
+
+**Rejected:**
+- *Reading concepts at the control ref.* A concept edit merged to main would change every deployed
+  prompt at once, outside any canary.
+- *Shipping the whole `knowledge/` tree.* Bundle size would follow the knowledge base, not the
+  prompts.
+- *Declaring concepts in the frontmatter.* That is a second list to keep in sync with the body, and
+  the body is what the reviewer reads.
+- *Checking the tier at render time.* The tier comes from the repository, not from the call. Failing
+  before the deploy is the point.
+
+**Why:** policies, FAQs and product facts are already written as OKF concepts next to the code.
+Inserting them by reference keeps one copy, and versioning them with the prompt keeps a canary
+honest about what it is testing.
+
+**Would invalidate this:** OKF changing how a concept id or `verified` is defined before 1.0. The
+scan and the tier rule are the two places to follow it.

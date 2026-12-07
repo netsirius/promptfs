@@ -9,6 +9,8 @@
 
 use thiserror::Error;
 
+use crate::knowledge::KnowledgeProblem;
+
 /// A prompt file that does not have the shape of a prompt file. Carries no path: the parser
 /// never sees one, and the caller that read the bytes wraps this into `InvalidFormat`.
 #[derive(Debug, Error)]
@@ -78,13 +80,26 @@ pub enum PromptError {
         expected: &'static str,
         prompt_path: String,
     },
+    /// A `knowledge()` call that cannot be served: not literal, an unknown concept, a file
+    /// that is not an OKF concept, or one below the tier the call asks for. See D-049.
+    #[error("prompt file {prompt_path}: {}{}: {problem}", call(concept.as_deref()), at_line(*.line))]
+    Knowledge {
+        prompt_path: String,
+        /// The concept id, when the call names one: a repository path, never caller data.
+        concept: Option<String>,
+        /// Counted in the file.
+        line: Option<usize>,
+        problem: KnowledgeProblem,
+    },
 }
 
 impl PromptError {
     /// The line in the file the author should look at, where the error has one.
     pub fn line(&self) -> Option<usize> {
         match self {
-            Self::InvalidFrontmatter { line, .. } | Self::InvalidTemplate { line, .. } => *line,
+            Self::InvalidFrontmatter { line, .. }
+            | Self::InvalidTemplate { line, .. }
+            | Self::Knowledge { line, .. } => *line,
             _ => None,
         }
     }
@@ -101,6 +116,13 @@ impl PromptError {
         }
         line
     }
+}
+
+fn call(concept: Option<&str>) -> String {
+    concept.map_or_else(
+        || "knowledge()".to_string(),
+        |id| format!("knowledge(\"{id}\")"),
+    )
 }
 
 fn at_line(line: Option<usize>) -> String {
@@ -161,6 +183,16 @@ mod tests {
                     minijinja::ErrorKind::InvalidOperation,
                     "string + number",
                 ),
+            },
+            PromptError::Knowledge {
+                prompt_path: PROMPT_PATH.to_string(),
+                concept: Some("billing/refunds".to_string()),
+                line: Some(4),
+                problem: KnowledgeProblem::BelowTier {
+                    path: "knowledge/billing/refunds.md".to_string(),
+                    required: "human-reviewed",
+                    found: "unverified",
+                },
             },
         ]
     }

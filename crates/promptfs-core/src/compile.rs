@@ -8,7 +8,10 @@ use minijinja::value::ValueKind;
 use minijinja::{AutoEscape, Environment, UndefinedBehavior, Value};
 use serde::Serialize;
 
+use std::collections::BTreeMap;
+
 use crate::error::PromptError;
+use crate::knowledge::{self, Concept, KnowledgeProblem, KnowledgeRef, concept_path};
 use crate::message::{self, Message, Role};
 use crate::meta::{InputKind, PromptMeta};
 use crate::parse::split_frontmatter;
@@ -50,6 +53,26 @@ impl CompiledPrompt {
     /// `source` is `&str`, not bytes: a file that is not UTF-8 is the caller's error to
     /// report, with the path still in hand.
     pub fn compile(prompt_path: &str, source: &str) -> Result<Self, PromptError> {
+        Self::compile_with(prompt_path, source, |id| {
+            Err(format!(
+                "{} cannot be read here: this caller reads no knowledge",
+                concept_path(id)
+            ))
+        })
+    }
+
+    /// [`compile`](Self::compile), with `read_concept(id)` returning the source of the OKF
+    /// concept `knowledge/<id>.md` — read at the prompt's own commit, or from the same working
+    /// tree — or saying in one line why it cannot. Called once per concept the body names, and
+    /// never for a body without `knowledge()`. See D-049.
+    pub fn compile_with<F>(
+        prompt_path: &str,
+        source: &str,
+        read_concept: F,
+    ) -> Result<Self, PromptError>
+    where
+        F: FnMut(&str) -> Result<String, String>,
+    {
         let (frontmatter, body) =
             split_frontmatter(source).map_err(|cause| PromptError::InvalidFormat {
                 prompt_path: prompt_path.to_string(),
@@ -80,6 +103,26 @@ impl CompiledPrompt {
                 line: cause.line().map(|at| body_line_in_file(source, body, at)),
                 cause,
             })?;
+
+        let concepts = load_concepts(prompt_path, source, body, read_concept)?;
+        if !concepts.is_empty() {
+            // Converted once: a `Value` string clones as a reference count (invariant 6).
+            let concepts: BTreeMap<String, Value> = concepts
+                .into_iter()
+                .map(|(id, body)| (id, Value::from(body)))
+                .collect();
+            env.add_function(
+                "knowledge",
+                move |id: &str, _tier: Option<&str>| -> Result<Value, minijinja::Error> {
+                    concepts.get(id).cloned().ok_or_else(|| {
+                        minijinja::Error::new(
+                            minijinja::ErrorKind::InvalidOperation,
+                            "knowledge() was called with a concept the prompt did not name",
+                        )
+                    })
+                },
+            );
+        }
 
         let input_defaults = meta
             .inputs
@@ -241,6 +284,46 @@ fn frontmatter_line_in_file(line_in_frontmatter: usize) -> usize {
 ///
 /// The body is the tail of `source` (`split_frontmatter` guarantees it), so the lines before
 /// it are counted once here, at compile time, and never on the render path.
+/// Every concept the body names, read and checked against the tier its call asks for.
+fn load_concepts<F>(
+    prompt_path: &str,
+    source: &str,
+    body: &str,
+    mut read_concept: F,
+) -> Result<BTreeMap<String, String>, PromptError>
+where
+    F: FnMut(&str) -> Result<String, String>,
+{
+    let failed = |concept: Option<&str>, line: usize, problem| PromptError::Knowledge {
+        prompt_path: prompt_path.to_string(),
+        concept: concept.map(str::to_string),
+        line: Some(body_line_in_file(source, body, line)),
+        problem,
+    };
+    let refs = knowledge::scan(body).map_err(|(line, problem)| failed(None, line, problem))?;
+    let mut loaded: BTreeMap<String, Concept> = BTreeMap::new();
+    for KnowledgeRef { id, tier, line } in refs {
+        if !loaded.contains_key(&id) {
+            let path = concept_path(&id);
+            let concept = read_concept(&id)
+                .map_err(KnowledgeProblem::Unreadable)
+                .and_then(|text| knowledge::parse_concept(&path, &text))
+                .map_err(|problem| failed(Some(&id), line, problem))?;
+            loaded.insert(id.clone(), concept);
+        }
+        let found = loaded[&id].tier;
+        if let Some(required) = tier.filter(|&required| found < required) {
+            let problem = KnowledgeProblem::BelowTier {
+                path: concept_path(&id),
+                required: required.as_str(),
+                found: found.as_str(),
+            };
+            return Err(failed(Some(&id), line, problem));
+        }
+    }
+    Ok(loaded.into_iter().map(|(id, c)| (id, c.body)).collect())
+}
+
 fn body_line_in_file(source: &str, body: &str, line_in_body: usize) -> usize {
     let body_start = source.len() - body.len();
     source[..body_start].matches('\n').count() + line_in_body
@@ -557,6 +640,44 @@ inputs:
         assert!(
             matches!(&err, PromptError::InputNotFound { input_name, .. } if input_name == "question"),
             "{err:?}"
+        );
+    }
+    const USES_KNOWLEDGE: &str = "---\nname: kb\n---\n{% set p = knowledge(\"billing/refunds\") %}{{ p }}|{{ knowledge(\"billing/refunds\", \"machine-confirmed\") }}\n";
+
+    #[test]
+    fn knowledge_inserts_the_concept_body_and_reads_it_once() {
+        let mut reads = 0;
+        let prompt = CompiledPrompt::compile_with(CLASSIFIER_PATH, USES_KNOWLEDGE, |id| {
+            reads += 1;
+            assert_eq!(id, "billing/refunds");
+            Ok("---\ntype: policy\nverified: {by: linter/1}\n---\n30 days.\n".into())
+        })
+        .expect("compiles");
+        assert_eq!(reads, 1);
+        assert_eq!(prompt.render(context! {}).unwrap(), "30 days.|30 days.\n");
+    }
+
+    #[test]
+    fn a_concept_below_the_asked_tier_fails_the_compile_with_its_line() {
+        let err = CompiledPrompt::compile_with(CLASSIFIER_PATH, USES_KNOWLEDGE, |_| {
+            Ok("---\ntype: policy\n---\n30 days.\n".into())
+        })
+        .expect_err("unverified is below machine-confirmed");
+        assert_eq!(err.line(), Some(4));
+        let message = err.to_string();
+        assert!(
+            message.contains("knowledge(\"billing/refunds\")"),
+            "{message}"
+        );
+        assert!(message.contains("unverified"), "{message}");
+    }
+
+    #[test]
+    fn compile_without_a_reader_names_the_concept_it_could_not_read() {
+        let err = CompiledPrompt::compile(CLASSIFIER_PATH, USES_KNOWLEDGE).expect_err("no reader");
+        assert!(
+            err.to_string().contains("knowledge/billing/refunds.md"),
+            "{err}"
         );
     }
 }

@@ -203,8 +203,7 @@ fn load(root: &Path, file: &Path) -> Result<(String, String, CompiledPrompt, Sui
     ));
     let prompt_source = cli::read_utf8(&prompt_file)
         .map_err(|e| format!("{eval_path}: its prompt {prompt_path}: {e}"))?;
-    let prompt =
-        CompiledPrompt::compile(&prompt_path, &prompt_source).map_err(|e| cli::chain(&e))?;
+    let prompt = cli::compile_in(root, &prompt_path, &prompt_source).map_err(|e| cli::chain(&e))?;
     Ok((address(stem), eval_path, prompt, suite))
 }
 
