@@ -305,12 +305,12 @@ impl PromptReview {
     }
 }
 
-fn compile(entry: &Entry) -> Result<CompiledPrompt, String> {
+fn compile(tree: &Tree, entry: &Entry) -> Result<CompiledPrompt, String> {
     let source = entry
         .source
         .as_ref()
         .map_err(|e| format!("{}: {e}", entry.path))?;
-    CompiledPrompt::compile(&entry.path, source).map_err(|e| cli::chain(&e))
+    cli::compile_in(&tree.root, &entry.path, source).map_err(|e| cli::chain(&e))
 }
 
 fn review_prompt(
@@ -333,8 +333,8 @@ fn review_prompt(
         cases: Vec::new(),
         cases_note: None,
     };
-    let base_prompt = base.map(|(tree, entry)| (tree, entry, compile(entry)));
-    let head_prompt = match compile(head) {
+    let base_prompt = base.map(|(tree, entry)| (tree, entry, compile(tree, entry)));
+    let head_prompt = match compile(head_tree, head) {
         Ok(prompt) => prompt,
         Err(message) => {
             review.broken = Some(message);

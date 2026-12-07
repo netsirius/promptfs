@@ -181,6 +181,7 @@ it breaks every existing user.
 ├── .promptfs/deployments.yaml
 ├── prompts/<namespace>/<name>.prompt.md
 ├── prompts/<namespace>/<name>.eval.yaml
+├── knowledge/<path>/<concept>.md
 └── config.yaml
 ```
 
@@ -190,7 +191,9 @@ delimited by `---`, then a Jinja2 body. The body may split itself into chat mess
 `{{ role("system"|"user"|"assistant") }}` and insert earlier turns with `{{ history(list) }}`
 (D-035); a body with neither is one user message. `superseded_by: <namespace>/<name>` marks a
 replaced prompt; `x-<producer>-<name>` keys are reserved for producers and kept as written; a prompt
-file never has a `type` key, so OKF consumers skip it (D-040).
+file never has a `type` key, so OKF consumers skip it (D-040). `{{ knowledge("<id>"[, "<tier>"]) }}`
+inserts the body of the OKF concept `knowledge/<id>.md` read at the prompt's commit, and fails
+when it is missing or verified below the tier asked (D-049).
 
 Eval file: promptfoo's test-case shape — `tests[]` of `description`, `vars`, `assert[]`,
 `threshold`, plus `defaultTest` — against the sibling prompt. Optional `provider` and `grader`

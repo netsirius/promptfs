@@ -11,7 +11,8 @@ use std::path::PathBuf;
 
 use git2::Repository;
 use promptfs_core::{
-    BundlePrompt, ControlCommit, DEPLOYMENTS_PATH, Deployments, GitRef, build_bundle,
+    BundlePrompt, ControlCommit, DEPLOYMENTS_PATH, Deployments, GitRef, SourceAt, SourceReader,
+    build_bundle,
 };
 
 use crate::cli::{self, INVALID, OK, USAGE, USAGE_ERROR};
@@ -114,9 +115,28 @@ fn build(repo: &Repository, options: &Options) -> Result<promptfs_core::Bundle, 
         sha: &sha,
         time: commit.time().seconds(),
     };
-    Ok(build_bundle(ruleset, at, |target, path| {
-        git::read_at(repo, target.as_str(), path).map_err(|e| e.to_string())
-    }))
+    Ok(build_bundle(ruleset, at, GitReader { repo }))
+}
+
+/// The core's reads, served from the repository: a target through its ref, a concept at the
+/// target's own commit.
+struct GitReader<'r> {
+    repo: &'r Repository,
+}
+
+impl SourceReader for GitReader<'_> {
+    fn read(&mut self, target: &GitRef, path: &str) -> Result<SourceAt, String> {
+        git::read_at(self.repo, target.as_str(), path).map_err(|e| e.to_string())
+    }
+
+    fn read_at_commit(&mut self, commit: &str, path: &str) -> Result<String, String> {
+        let found = git2::Oid::from_str(commit)
+            .and_then(|oid| self.repo.find_commit(oid))
+            .map_err(|e| format!("commit {commit}: {}", e.message()))?;
+        git::read_path(self.repo, &found, commit, path)
+            .map(|at| at.source)
+            .map_err(|e| e.to_string())
+    }
 }
 
 fn parse_args(args: &[String]) -> Result<Options, String> {

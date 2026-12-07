@@ -205,3 +205,32 @@ fn bundle_outside_a_repository_is_a_usage_error() {
             .contains("is not a Git repository")
     );
 }
+
+#[test]
+fn a_concept_is_read_at_the_target_commit_not_at_the_tip() {
+    let fixture = Fixture::new(&prompt("Classify it."));
+    let repo = Repository::open_bare(fixture.dir.path()).unwrap();
+    let policy = |text: &str| format!("---\ntype: policy\n---\n{text}\n");
+    let older = commit(
+        &repo,
+        &[("knowledge/billing/refunds.md", &policy("30 days."))],
+    );
+    commit(
+        &repo,
+        &[("knowledge/billing/refunds.md", &policy("14 days."))],
+    );
+    let mut reader = super::GitReader { repo: &repo };
+    let read = promptfs_core::SourceReader::read_at_commit(
+        &mut reader,
+        &older.to_string(),
+        "knowledge/billing/refunds.md",
+    )
+    .unwrap();
+    assert!(read.contains("30 days."), "{read}");
+    let missing = promptfs_core::SourceReader::read_at_commit(
+        &mut reader,
+        &fixture.first.to_string(),
+        "knowledge/billing/refunds.md",
+    );
+    assert!(missing.is_err());
+}

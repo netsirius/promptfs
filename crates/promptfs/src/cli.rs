@@ -11,7 +11,9 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use promptfs_core::{CompiledPrompt, DEPLOYMENTS_PATH, Deployments, GitRef};
+use promptfs_core::{
+    CompiledPrompt, DEPLOYMENTS_PATH, Deployments, GitRef, PromptError, concept_path,
+};
 
 use crate::rollout::git::GitStore;
 use crate::rollout::github::{GitHub, PullRequestDraft, PullRequestError, PullRequests};
@@ -189,7 +191,7 @@ fn check(args: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
     for file in &files {
         let path = repo_path(&root, file);
         match read_utf8(file) {
-            Ok(source) => match CompiledPrompt::compile(&path, &source) {
+            Ok(source) => match compile_in(&root, &path, &source) {
                 Ok(prompt) => {
                     if let (Some(address), Some(successor)) =
                         (address_of(&path), prompt.meta().superseded_by.clone())
@@ -291,6 +293,31 @@ pub(crate) fn repo_path(root: &Path, file: &Path) -> String {
         .join("/")
 }
 
+/// Compiles a prompt from a working tree, reading the concepts its `knowledge()` calls name
+/// from the same tree, under `root` (D-049).
+pub(crate) fn compile_in(
+    root: &Path,
+    path: &str,
+    source: &str,
+) -> Result<CompiledPrompt, PromptError> {
+    CompiledPrompt::compile_with(path, source, |id| {
+        let concept = concept_path(id);
+        read_utf8(&root.join(&concept)).map_err(|cause| format!("{concept}: {cause}"))
+    })
+}
+
+/// The repository a prompt file sits in: the parent of its `prompts/` directory, or the file's
+/// own directory when it is not under one.
+pub(crate) fn root_of(file: &Path) -> PathBuf {
+    let absolute = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    absolute
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == PROMPTS_DIR))
+        .and_then(Path::parent)
+        .or_else(|| absolute.parent())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
 pub(crate) fn read_utf8(file: &Path) -> Result<String, String> {
     let bytes = fs::read(file).map_err(|cause| cause.to_string())?;
     String::from_utf8(bytes).map_err(|_| "is not valid UTF-8".to_string())
@@ -357,8 +384,8 @@ fn render(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write) -> Result<
     let path = file.replace('\\', "/");
     let source = read_utf8(Path::new(&file))
         .map_err(|message| Failure::Usage(format!("{path}: {message}")))?;
-    let prompt =
-        CompiledPrompt::compile(&path, &source).map_err(|e| Failure::Invalid(chain(&e)))?;
+    let prompt = compile_in(&root_of(Path::new(&file)), &path, &source)
+        .map_err(|e| Failure::Invalid(chain(&e)))?;
 
     if messages {
         let rendered = prompt
@@ -590,6 +617,44 @@ Be brief.
         let (code, out, err) = cli(&["check", &repo.path("")], "");
         assert_eq!(code, OK, "{err}");
         assert_eq!(out, format!("ok: 2 prompt(s), {DEPLOYMENTS_PATH}\n"));
+    }
+
+    const USES_POLICY: &str = "---\nname: refunds\n---\nPolicy: {{ knowledge(\"billing/refunds\", \"human-reviewed\") }}\n";
+
+    #[test]
+    fn check_and_render_read_knowledge_from_the_same_tree() {
+        let repo = Repo::new();
+        repo.write("prompts/support/refunds.prompt.md", USES_POLICY)
+            .write(
+                "knowledge/billing/refunds.md",
+                "---\ntype: policy\nverified: [{by: human:ana}]\n---\n30 days.\n",
+            );
+        let (code, _, err) = cli(&["check", &repo.path("")], "");
+        assert_eq!(code, OK, "{err}");
+        let (code, out, err) = cli(
+            &["render", &repo.path("prompts/support/refunds.prompt.md")],
+            "",
+        );
+        assert_eq!(code, OK, "{err}");
+        assert_eq!(out, "Policy: 30 days.\n");
+    }
+
+    #[test]
+    fn check_fails_a_missing_or_unreviewed_concept_with_its_line() {
+        let repo = Repo::new();
+        repo.write("prompts/support/refunds.prompt.md", USES_POLICY);
+        let (code, _, err) = cli(&["check", &repo.path("")], "");
+        assert_eq!(code, INVALID);
+        assert!(err.contains("knowledge/billing/refunds.md"), "{err}");
+        assert!(err.contains("line 4"), "{err}");
+
+        repo.write(
+            "knowledge/billing/refunds.md",
+            "---\ntype: policy\n---\n30 days.\n",
+        );
+        let (code, _, err) = cli(&["check", &repo.path("")], "");
+        assert_eq!(code, INVALID);
+        assert!(err.contains("is unverified"), "{err}");
     }
 
     #[test]
