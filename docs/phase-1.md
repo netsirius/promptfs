@@ -14,7 +14,7 @@ Task numbers here predate the issues and are offset by one — use this table:
 | 4 · The compiled prompt | [#3](https://github.com/netsirius/promptfs/issues/3) | done |
 | 5 · Undefined and missing-input policy | [#4](https://github.com/netsirius/promptfs/issues/4) | done |
 | 6 · Router | [#5](https://github.com/netsirius/promptfs/issues/5) | done |
-| 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | todo |
+| 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | scaffolded |
 | 8 · axum | [#7](https://github.com/netsirius/promptfs/issues/7) | todo |
 | 9 · Fixtures and tests | [#8](https://github.com/netsirius/promptfs/issues/8) | todo |
 
@@ -41,7 +41,7 @@ agent finishes the task.
 **Owner:** agent, with a small gap for Héctor  ·  **Status:** done
 **Crate:** — · **Invariants:** 8 · **Depends on:** —
 
-Root `Cargo.toml` as a workspace, `crates/promptfs-core` and `crates/promptfs-server`,
+Root `Cargo.toml` as a workspace, `crates/promptfs-core` and `crates/promptfs`,
 `cargo check` green on both.
 
 **Gap:** you write `crates/promptfs-core/[dependencies]` — the whole list — from invariant 8
@@ -225,10 +225,15 @@ open, outside #5: a newtype for the prompt address.
 
 ### 7 · git2 — bare repo reads and ref resolution
 
-**Owner:** Héctor, agent writes everything around it  ·  **Status:** todo
-**Crate:** `promptfs-server` · **Invariants:** 1 · **Depends on:** 1
+**Owner:** Héctor, agent writes everything around it  ·  **Status:** scaffolded
+**Crate:** `promptfs` · **Invariants:** 1 · **Depends on:** 1
 
 Open a bare repo, resolve a fully-qualified ref to a commit, read a blob by path.
+
+**Scaffolded.** `crates/promptfs/src/git.rs` has the blob read (`read_path`, `read_at`) and the
+`TODO(human)` in `resolve_ref`. `promptfs bundle` (D-044) is its first caller and fails with a
+message naming this task until the gap is filled. The fixtures in `src/bundle/tests.rs` cover an
+annotated tag and a branch and are `#[ignore]`d until then; un-ignore them in the same change.
 
 **Gap:** `fn resolve_ref(repo: &Repository, r: &str) -> Result<Commit, ServerError>`
 
@@ -257,7 +262,7 @@ raw SHA, with a fixture for each.
 ### 8 · axum — the render endpoint
 
 **Owner:** Héctor writes the handler, agent writes the wiring  ·  **Status:** todo
-**Crate:** `promptfs-server` · **Invariants:** 2, 6 · **Depends on:** 4, 6, 7
+**Crate:** `promptfs` · **Invariants:** 2, 6 · **Depends on:** 4, 6, 7
 
 `POST /v1/prompts/render` — request in, rendered result out.
 

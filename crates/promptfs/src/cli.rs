@@ -3,8 +3,7 @@
 //! `check` accepts exactly what the server will compile and `render` prints exactly what an
 //! SDK will send. See D-036.
 //!
-//! Neither needs Git or a running server. They live on this binary rather than in a fourth
-//! crate for the reason `pull` does (D-015): the binary is the one artifact we distribute.
+//! None needs a running server: PromptFS works without one by default (D-044).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -23,17 +22,21 @@ pub(crate) const PROMPTS_DIR: &str = "prompts";
 pub(crate) const PROMPT_SUFFIX: &str = ".prompt.md";
 
 pub const USAGE: &str = "\
-usage:
-  promptfs-server check [DIR]
+usage: promptfs <command>
+
+Git is the store and no server is needed: `bundle` writes the file an SDK
+loads, and every command but `serve` runs offline against a checkout.
+
+  promptfs check [DIR]
       Compile every prompts/**/*.prompt.md under DIR (default: .) and parse
       .promptfs/deployments.yaml if present. Exits 1 if anything fails.
 
-  promptfs-server render FILE [--vars-file PATH|-] [--messages]
+  promptfs render FILE [--vars-file PATH|-] [--messages]
       Render one prompt file. Variables are a JSON object read from PATH, or
       from stdin with `-`; none means {}. --messages prints the chat messages
       as a JSON array instead of the body.
 
-  promptfs-server eval [DIR|FILE] [--junit PATH] [--json PATH] [--live]
+  promptfs eval [DIR|FILE] [--junit PATH] [--json PATH] [--live]
                        [--filter TEXT] [--show-output]
       Run the test cases in every prompts/**/*.eval.yaml under DIR (default: .),
       or in one FILE, against the sibling .prompt.md. Offline by default: cases
@@ -42,11 +45,22 @@ usage:
       writes JUnit XML, --json a CTRF report (`-` is stdout). --show-output puts
       the output under test into failure reports. Exits 1 if any case fails.
 
-  promptfs-server rollback PROMPT --env ENV [--ref REF] [OPTIONS]
+  promptfs bundle --env ENV [--repo DIR] [--control REF] [--out PATH|-]
+      Build the bundle for ENV from the repository at DIR (default: .), bare
+      or not: deployments.yaml read at REF (default: heads/main), every active
+      target's prompt read at its own ref. Writes JSON to PATH or stdout. The
+      SDKs load this file and render in-process. Exits 1 if a prompt is broken;
+      it still ships as an error entry.
+
+  promptfs serve
+      The optional server: REST and MCP for clients with no SDK, live reload
+      over webhook and SSE, the Alertmanager webhook. Not built yet.
+
+  promptfs rollback PROMPT --env ENV [--ref REF] [OPTIONS]
       Set the canary's weight to 0 in .promptfs/deployments.yaml: the target
       named by --ref, or every target but the first (the stable one).
 
-  promptfs-server promote PROMPT --env ENV [--ref REF] [--weight N] [OPTIONS]
+  promptfs promote PROMPT --env ENV [--ref REF] [--weight N] [OPTIONS]
       With --weight, move the canary to N and give the difference to the
       stable target. Without it, make the canary the stable target.
 
@@ -77,7 +91,9 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         Some("render") => render(&args[1..], stdin, out),
         Some(action @ ("rollback" | "promote")) => rollout_command(action, &args[1..], out),
         Some("eval") => return crate::eval::run(&args[1..], out, err),
-        Some("-h" | "--help" | "help") => {
+        Some("bundle") => return crate::bundle::run(&args[1..], out, err),
+        Some("serve") => return serve(err),
+        None | Some("-h" | "--help" | "help") => {
             let _ = out.write_all(USAGE.as_bytes());
             return OK;
         }
@@ -108,6 +124,20 @@ impl From<io::Error> for Failure {
     fn from(cause: io::Error) -> Self {
         Self::Usage(cause.to_string())
     }
+}
+
+// ── serve ───────────────────────────────────────────────────────────────────────────────
+
+/// The server is optional (D-044): a build without the `server` feature says so rather than
+/// pretending the subcommand does not exist.
+fn serve(err: &mut dyn Write) -> i32 {
+    let message = if cfg!(feature = "server") {
+        "promptfs serve: the HTTP server is not built yet (docs/phase-1.md tasks 7 and 8)"
+    } else {
+        "promptfs serve: this build has no server; rebuild with the `server` feature"
+    };
+    let _ = writeln!(err, "{message}");
+    USAGE_ERROR
 }
 
 // ── check ───────────────────────────────────────────────────────────────────────────────

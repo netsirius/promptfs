@@ -1,10 +1,16 @@
 [package]
-name = "promptfs-server"
-description = "PromptFS server: bare-repo Git reads, the REST surface and the embedded Studio."
+name = "promptfs"
+description = "PromptFS: Git-native prompt management. One CLI that needs no server, plus an optional one."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[features]
+# The optional server (`promptfs serve`): axum, tokio and moka land behind this feature, so a
+# CLI-only build (`--no-default-features`) links no HTTP stack. See D-044.
+default = ["server"]
+server = []
 
 [dependencies]
 # `https`: rollback and promotion push to the customer's remote (D-042). Fetching for webhooks

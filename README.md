@@ -82,20 +82,43 @@ your-repo/
 └── prompts/<namespace>/<name>.prompt.md
 ```
 
+## No server required
+
+PromptFS has no server to run unless you want one. Git is the store, and one CLI, `promptfs`,
+does the rest:
+
+```
+your repo ──► promptfs bundle --env production ──► bundle.json ──► your app (SDK, in-process)
+                 (in CI, or on your laptop)
+```
+
+1. `promptfs bundle` reads `deployments.yaml` and every active prompt version straight from
+   the repository and writes one JSON file: the **bundle**.
+2. You ship that file with your app, or publish it wherever your app can fetch it.
+3. The SDK loads it and routes and renders inside your process. No network per call, and
+   nothing of PromptFS on your critical path.
+
+A server, `promptfs serve`, is optional. It adds what a file cannot do:
+
+- **REST and MCP endpoints** for languages and tools with no SDK.
+- **Live reload**: a Git webhook rebuilds the bundle and pushes it to running apps over
+  Server-Sent Events, so a merged prompt change is served without redeploying.
+- **The Alertmanager webhook**, so your monitoring can roll back a degrading canary on its own.
+
 ## Try it
 
-The offline CLI works today, on any directory that follows the layout above. No server and
-no Git access needed.
+The CLI works today, on any directory that follows the layout above.
 
 ```bash
 git clone https://github.com/netsirius/promptfs && cd promptfs
+cargo install --path crates/promptfs     # installs the `promptfs` binary
 
 # Compile every prompt and validate deployments.yaml. Exits non-zero on any error: drop it into CI.
-cargo run -p promptfs-server -- check path/to/your-repo
+promptfs check path/to/your-repo
 
 # Render a prompt exactly as an SDK will send it, as plain text or as chat messages.
 echo '{"question": "How do I rotate my API key?", "tier": "pro"}' |
-  cargo run -p promptfs-server -- render path/to/responder.prompt.md --vars-file - --messages
+  promptfs render path/to/responder.prompt.md --vars-file - --messages
 ```
 
 ```json
@@ -107,15 +130,15 @@ echo '{"question": "How do I rotate my API key?", "tier": "pro"}' |
 
 ## Roadmap
 
-PromptFS is in early development. The core engine is built and tested; the server and
-SDKs are designed but not yet built. Every milestone ships something usable on its own.
+PromptFS is in early development. The core engine, the CLI and both SDKs are built and
+tested; the optional server is designed but not yet built. Every milestone ships something usable on its own.
 
 | Milestone | Scope | Status |
 |---|---|---|
-| **v0.1 · Foundations** | Prompt format v1 (typed inputs, chat roles, config), weighted router with fixed buckets, `deployments.yaml`, `check` and `render` CLI, core built for wasm | Core done · Git reads and render endpoint in progress |
+| **v0.1 · Foundations** | Prompt format v1 (typed inputs, chat roles, config), weighted router with fixed buckets, `deployments.yaml`, the `promptfs` CLI (`check`, `render`, `bundle`), core built for wasm | Core and CLI done · Git ref resolution in progress |
 | **v0.2 · Server** | Reads from bare Git repos, webhook-driven refresh, bundle distribution over SSE, cache, metrics and health checks | Planned |
-| **v0.3 · Adoption** | Python SDK, MCP server, OpenTelemetry attribution, `eval.yaml` runner and a GitHub Action for pull requests, importers from other formats | Planned |
-| **v0.4 · Expansion** | TypeScript SDK on wasm, framework adapters, Studio UI with live preview, shared partials, bundles on a CDN | Planned |
+| **v0.3 · Adoption** | Python SDK, MCP server, OpenTelemetry attribution, `eval.yaml` runner and a GitHub Action for pull requests, importers from other formats | Python SDK, OpenTelemetry and `eval` built |
+| **v0.4 · Expansion** | TypeScript SDK on wasm, framework adapters, Studio UI with live preview, shared partials, rollback and promote from alerts, bundles on a CDN | TypeScript SDK, `rollback` and `promote` built |
 
 Progress is tracked in the [milestones](https://github.com/netsirius/promptfs/milestones).
 

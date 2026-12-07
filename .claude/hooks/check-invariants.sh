@@ -40,7 +40,7 @@ if [ -f crates/promptfs-core/Cargo.toml ]; then
     printf 'AGENTS.md invariant 8 violated — forbidden dependency in promptfs-core:\n%s\n' "$dep_hits" >&2
     echo 'The core is linked into customers Python processes via the pyo3 wheel. libgit2' >&2
     echo 'alone is ~3 MB plus a system dependency, for code that never reads a repo. Git' >&2
-    echo 'access, HTTP and the async runtime belong in promptfs-server; the core takes bytes' >&2
+    echo 'access, HTTP and the async runtime belong in promptfs; the core takes bytes' >&2
     echo 'from its caller and stays synchronous.' >&2
     exit 2
   fi
@@ -53,7 +53,7 @@ if [ -d crates/promptfs-core/src ]; then
   if [ -n "$io_hits" ]; then
     printf 'AGENTS.md invariant 6 violated — I/O or async inside promptfs-core:\n%s\n' "$io_hits" >&2
     echo 'The core does no I/O, blocks on nothing and needs no runtime. Reading a bundle or a' >&2
-    echo 'snapshot file belongs to the caller: promptfs-server and sdks/python do the reading' >&2
+    echo 'snapshot file belongs to the caller: promptfs and sdks/python do the reading' >&2
     echo 'and hand the core bytes.' >&2
     exit 2
   fi

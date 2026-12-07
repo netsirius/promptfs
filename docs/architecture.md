@@ -39,7 +39,11 @@ testing, deploying and canary-releasing prompts straight out of Git repositories
   signed-in user's own Git provider identity (D-027).
 
 **SDKs and REST API**
-- SDKs sync a bundle and resolve + render **in the consuming application's own process**,
+- **No server by default (D-044).** `promptfs bundle` builds an environment's bundle straight
+  from the repository, in CI or locally, and the SDK loads that file. A server
+  (`promptfs serve`) is optional: it adds REST and MCP for clients with no SDK, live reload
+  over webhook and SSE, and the Alertmanager webhook.
+- SDKs load a bundle and resolve + render **in the consuming application's own process**,
   linking the same compiled core the server runs. No network call per prompt, no render
   variables crossing the network, and the app keeps working while PromptFS is down.
 - A REST API (`POST /v1/prompts/render`) serves the same result server-side for Studio,
@@ -94,7 +98,7 @@ compile, render and route, linked by every consumer.
         ┌────────────────────────┼────────────────────────┐
         │                        │                        │
 ┌───────▼────────┐   ┌───────────▼───────────┐   ┌────────▼────────┐
-│ promptfs-server│   │ promptfs-py           │   │ Studio preview  │
+│ promptfs│   │ promptfs-py           │   │ Studio preview  │
 │ + git2 + axum  │   │ pyo3 wheel, inside    │   │ core in wasm,   │
 │ + moka + SSE   │   │ the customer process  │   │ in the browser  │
 └────────────────┘   └───────────────────────┘   └─────────────────┘
@@ -113,7 +117,7 @@ invariant 8: a prompt file becomes a string in exactly one place in this product
 Nothing else. The core ships inside customers' processes, so every dependency added here is
 a dependency added to their application. It is synchronous, does no I/O and needs no runtime.
 
-### 3.2 Server (`promptfs-server`)
+### 3.2 Server (`promptfs`)
 
 | Component | Crate | Rationale |
 |---|---|---|
@@ -231,7 +235,7 @@ router ignores it.
 
 ### Eval format — `classifier.eval.yaml`
 
-Test cases for the prompt beside it, in promptfoo's test-case shape (D-041). `promptfs-server
+Test cases for the prompt beside it, in promptfoo's test-case shape (D-041). `promptfs
 eval` runs them and exits non-zero on a regression, with JUnit XML and CTRF JSON for CI.
 
 ```yaml
@@ -260,11 +264,13 @@ no network, no key and no model.
 
 Once, at application startup:
 
-1. **Bundle load** — the SDK reads a build-time snapshot if one is vendored, then calls
-   `GET /v1/bundle?env=production&format=1` with its environment-scoped token (D-026). It
-   compiles every prompt source in the bundle into a `minijinja` AST and holds the result
-   resident.
-2. **Subscribe** — the SDK opens the SSE stream so the server can push change notices.
+1. **Bundle load** — the SDK reads the bundle file `promptfs bundle` wrote: the default, with
+   no server anywhere (D-044). Where a server runs, it then calls
+   `GET /v1/bundle?env=production&format=1` with its environment-scoped token (D-026). Either
+   way it compiles every prompt source in the bundle into a `minijinja` AST and holds the
+   result resident.
+2. **Subscribe** — only with a server: the SDK opens the SSE stream so the server can push
+   change notices. Without one, a new bundle arrives with the next deploy of the app.
 
 Per call, with no I/O whatsoever:
 
@@ -386,7 +392,7 @@ Three layers, in order:
 
 1. **Build-time snapshot.** `promptfs pull --env production -o promptfs.bundle.json` in CI,
    vendored into the image. Instant, offline startup. `pull` is a subcommand of the existing
-   `promptfs-server` binary running in HTTP client mode — it talks to a PromptFS instance,
+   `promptfs` binary running in HTTP client mode — it talks to a PromptFS instance,
    with a token scoped to the environment it pulls (D-026), and needs no `git2`, so it is not
    a fourth crate. The SDK reads the file and hands the bytes
    to the core, which never touches a filesystem (invariant 6).
@@ -454,7 +460,7 @@ thresholds and statistics that the customer's observability stack already answer
 
 1. An alert fires. Alertmanager, or Grafana's webhook contact point, posts its standard
    webhook payload to the server with a token scoped to the environment (D-026); any other
-   monitor runs `promptfs-server rollback PROMPT --env ENV` in a CI job instead. The alert's
+   monitor runs `promptfs rollback PROMPT --env ENV` in a CI job instead. The alert's
    labels name the prompt, the environment and optionally the canary ref.
 2. promptfs reads `deployments.yaml` at the control ref, sets that canary's weight to 0 by
    rewriting only that scalar — comments and formatting survive — and checks that the result
@@ -484,10 +490,10 @@ the provider call.
 ## 6. Implementation phases
 
 **Phase 1 — Workspace and core engine**
-- Split the workspace: `promptfs-core` + `promptfs-server`. Doing this now costs ~20 lines
+- Split the workspace: `promptfs-core` + `promptfs`. Doing this now costs ~20 lines
   of `Cargo.toml`; doing it in phase 4 means prising `git2` and `tokio` back out of the core.
 - `promptfs-core`: frontmatter parsing, `minijinja` compile and render, autoescape off.
-- `promptfs-server`: read bare Git repositories with `git2`, basic REST server with `axum`.
+- `promptfs`: read bare Git repositories with `git2`, basic REST server with `axum`.
 
 **Phase 2 — Router, canary, caching and bundle**
 - Read and deserialize `.promptfs/deployments.yaml`.
@@ -505,7 +511,8 @@ the provider call.
 **Phase 4 — SDKs and CI/CD ops**
 - `promptfs-py`: pyo3 + abi3, ~5 wheels per release via maturin + cibuildwheel.
 - `sdks/python`: idiomatic wrapper — bundle sync, SSE, routing-key derivation, last-good.
-- `promptfs pull` subcommand on the server binary, for the build-time snapshot.
+- `promptfs bundle`, the build-time bundle straight from Git with no server (D-044);
+  `promptfs pull` only where a server already runs and the build should fetch from it.
 - GitHub Actions / Azure Pipelines to run `eval.yaml` in CI/CD.
 - **Phase 4b:** TypeScript SDK, core via wasm.
 
