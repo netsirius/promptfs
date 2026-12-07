@@ -47,10 +47,13 @@ These words are overloaded and the overloading is load-bearing. Use them precise
 
 ## Status
 
-**Current phase: 1, in progress.** `promptfs-core` has `PromptMeta`, `PromptError` and
-`split_frontmatter`; nothing compiles or renders yet, and `promptfs-server` is a placeholder
-`main`. Everything else below is decided but not built — this file records decisions already
-made so agents don't re-litigate them. Full spec, pipelines and rationale:
+**Current phase: 1, in progress.** `promptfs-core` parses frontmatter into `PromptMeta`,
+compiles a prompt once into a `CompiledPrompt` (autoescape off) and renders it, failing on a
+missing input by name (D-029). `Deployment::pick` routes a key to a target, stably and by
+weight (D-030); the `Ruleset` above it and `deployments.yaml` deserialization are not built
+yet. `promptfs-server` is still a placeholder `main`: no `git2`, no `axum`.
+Everything else below is decided but not built — this file records decisions already made
+so agents don't re-litigate them. Full spec, pipelines and rationale:
 [`docs/architecture.md`](docs/architecture.md) — read it on demand, not by default.
 
 Phase-1 work is broken down in [`docs/phase-1.md`](docs/phase-1.md), and tracked live as
