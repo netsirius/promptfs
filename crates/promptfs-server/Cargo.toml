@@ -14,8 +14,13 @@ promptfs-core = { path = "../promptfs-core" }
 # A YAML 1.2 event parser that reports where each scalar sits, so rollback can rewrite one
 # weight and keep the author's comments. serde_yaml_ng cannot. See D-042.
 saphyr-parser = "0.4"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serde_yaml_ng = "0.10"
+regex = "1"
+# `default-features = false` drops `resolve-http` (reqwest + rustls): a schema in an eval file
+# must not make `eval` reach the network. See D-041.
+jsonschema = { version = "0.64", default-features = false }
 thiserror = "2"
 # Blocking HTTP for one call: opening a pull request on GitHub (D-042). Small and sync, which is
 # all a CLI call needs; revisit once axum brings a tokio-based client. `native-tls` instead of

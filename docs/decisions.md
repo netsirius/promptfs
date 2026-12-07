@@ -1033,6 +1033,83 @@ ours keeps its meaning, documented as diverging.
 
 ---
 
+## D-041 · `eval` runs promptfoo-shaped cases offline; a model is reached only through the author's command under `--live`
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-012, D-036, invariants 2 and 8, the
+managed-repo contract (`<name>.eval.yaml`)
+
+`promptfs-server eval [DIR|FILE]` runs every `prompts/**/<name>.eval.yaml` against the sibling
+`<name>.prompt.md` and exits 1 if any case fails or errors, or any eval file is invalid. It writes
+JUnit XML (`--junit PATH`) and a CTRF JSON report (`--json PATH`, `-` for stdout) next to a human
+summary.
+
+**The file.** The test-case shape is promptfoo's, by name and meaning: `tests[]` of `description`,
+`vars`, `assert[]` and `threshold`, a file-level `defaultTest` whose `vars` sit under each case's
+and whose assertions run first. Assertions are promptfoo's deterministic ones — `equals`,
+`contains`, `icontains`, `contains-any`, `contains-all`, `icontains-any`, `icontains-all`,
+`starts-with`, `regex`, `is-json` and `contains-json` (both with an optional JSON Schema, inline or
+`file://`), each with the `not-` prefix — plus `llm-rubric`, with `weight`, `metric` and, for the
+rubric, `threshold`. A case copied out of a `promptfooconfig.yaml` runs here unchanged, and back.
+The prompt is implicit: it is the file next door.
+
+**Offline by default.** The default provider is promptfoo's `echo`: the output under test is the
+rendered prompt, produced by the core exactly as an SDK produces it (invariant 8). That is what a
+pull request most often breaks — an input renamed, an instruction dropped, a `role()` lost — and it
+needs no network, no key and no model. A file may set `provider: { command: [argv...] }`, at file
+or case level, and `grader: { command: [...] }` for `llm-rubric`. Those cases and assertions run
+only with `--live`; without it they are reported as skipped, never checked against the render.
+
+**A provider is the author's program.** It reads one JSON request on stdin — `prompt`,
+`messages`, `model`, `temperature`, `config`, `prompt_name`, `purpose` — and prints the answer on
+stdout. The grader gets the same shape (a rubric prompt modelled on promptfoo's default) and prints
+promptfoo's grade, `{"pass", "score", "reason"}`. The command is an argv list, never a shell
+string; the request goes on stdin, not in an argument, because arguments show in `ps` (D-036).
+PromptFS links no HTTP client and holds no provider key (D-012): the script reads its key from its
+own environment.
+
+**Privacy.** Reports never quote the output under test, because it carries the case's variables:
+failure reasons name the check and its expected value, which come from the eval file, and a schema
+failure names the JSON pointer and keyword, not the validator's message, which quotes the value.
+`--show-output` is the explicit opt-in that puts the output in all three reports. The provider's
+stderr is inherited, unread.
+
+**Strictness.** Unknown keys in a case or an assertion fail the file, with its path and the case
+and assertion number. promptfoo's `transform`, `rubricPrompt` or `javascript` change *what* is
+checked, and a runner that ignored them would report a pass for a check that never ran.
+
+**Rejected:**
+- *Running promptfoo itself.* A Node dependency in every CI, a second template engine (Nunjucks)
+  rendering a Jinja prompt — a second render implementation, which invariant 8 forbids.
+- *OpenAI Evals' format.* The open-source registry is Python classes keyed by YAML, and the hosted
+  Evals API's `testing_criteria` (`string_check`, `label_model`, `score_model`) are bound to OpenAI's
+  service. promptfoo's YAML is the provider-neutral shape authors already write. A JSONL importer is
+  cheap later if anyone asks.
+- *Built-in HTTP providers for OpenAI or Anthropic.* An HTTP client and TLS stack in the binary, and
+  key handling in our code, for what a ten-line script does with the vendor's own SDK. The first
+  candidate if the command protocol proves a burden: an OpenAI-compatible provider, which most
+  vendors and local servers also speak.
+- *Assertions checked against the render when `--live` is absent.* A case written for a model's
+  answer ("equals billing") checked against the prompt passes or fails for the wrong reason.
+- *An ad hoc JSON report.* JUnit XML is what every CI's test tab reads; CTRF (ctrf.io) is the one
+  JSON shape that GitHub summaries, Slack reporters and dashboards already read from many runners.
+  Assertion detail rides in CTRF's `extra`.
+- *A JSON Schema validator that fetches remote `$ref`s.* `jsonschema` is built without
+  `resolve-http`: a schema in an eval file must not make `eval` reach the network.
+
+**Not yet:** comparing against the base branch and commenting the difference on the pull request,
+which the strategy calls for. Running `eval --json` on both checkouts and diffing the two CTRF files
+is the mechanism; the GitHub Action that does it is phase 4. Nunjucks-style `{{var}}` inside
+assertion values, `file://` vars and per-case `options` are also absent, and fail loudly if used.
+
+**Why:** a prompt change is a code change with no compiler to catch a regression in meaning. The
+cheapest guard is a set of cases committed next to the prompt and run on every pull request, and
+it has to run in a CI job with no secrets — which is why offline is the default and not a mode.
+
+**Would invalidate this:** promptfoo changing its test-case shape incompatibly, or a standard
+eval-case format emerging that the major tools adopt. Then the file follows it.
+
+---
+
 ## D-042 · The monitor decides, promptfs acts: rollback and promotion are Git commits
 
 **Date:** 2026-12-07 · **Status:** proposed · **Touches:** invariants 1 and 5, managed-repo contract, D-026, D-031, D-038
@@ -1081,3 +1158,46 @@ what Datadog can be made to emit, so no monitor needs a promptfs-specific integr
 bundle). Then the answer is a shorter path for the same commit, not state outside Git. Or a
 provider other than GitHub: the `PullRequests` trait is where it plugs in.
 
+---
+
+## D-043 · The TypeScript SDK is a thin wasm-bindgen module plus plain TypeScript
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-010, D-011, D-034, D-038, D-039, invariants 2, 4 and 8
+
+`crates/promptfs-wasm` is the twin of `promptfs-py`: a `Bundle` that parses bundle JSON, loads it
+through `LoadedBundle` and renders. Variables go in as JSON; the result comes back as one JSON
+envelope, `{"ok": …}` or `{"error": {"kind", "message"}}`, which the SDK turns into a frozen `Result`
+or a typed error (`PromptNotDeployed`, `PromptBroken`, `RenderFailed`, `InvalidBundle`, all
+`PromptFSError`). Everything else is TypeScript in `sdks/typescript`, published as `promptfs` on
+npm, with the Python SDK's API in JavaScript's idiom: `render`/`renderMessages(prompt, variables,
+{ routingKey })`, `load`, `reload`, `onRender`, `feedback`, and camelCase fields (`resolvedRef`,
+`bundleVersion`, `sourceOid`). The wire names stay snake_case; only the JS surface is camelCase.
+
+One `--target web` build of the glue serves both runtimes through conditional `exports`. The Node
+entry instantiates the module synchronously on import (`initSync` over the `.wasm` bytes), so
+`new Client(...)` and `Client.fromFile(...)` work at once, as in Python. The browser entry exports
+`init()`, which must resolve before the first `Client`, because browsers compile wasm asynchronously.
+
+The routing key follows invariant 4: explicit, then the OpenTelemetry trace id, then
+`withRoutingKey(key, fn)` (Node's `AsyncLocalStorage`, the counterpart of a contextvar), then a
+random key with one `process.emitWarning`. The browser has no context hop: there is no equivalent
+of `AsyncLocalStorage` there, and a stack-based imitation would silently lose the key at the first
+`await`. Telemetry uses the OpenTelemetry API as an optional peer dependency: Node finds it itself,
+a browser passes `trace` in `opentelemetry`. Same switches and events as D-039.
+
+The module is built with a dedicated `wasm` cargo profile (`opt-level = "z"`, LTO) and its `name`
+section dropped after `wasm-bindgen`: 2.1 MB → 0.9 MB, 315 KB gzipped.
+
+**Rejected:** `serde-wasm-bindgen` or `js-sys` to pass JS objects and throw JS errors from Rust — two
+dependencies for an unmeasured gain; the JSON crossing is marked `ponytail:` as in D-039. Separate
+`nodejs` and `web` builds — two copies of a 0.9 MB module in the package for no behaviour difference.
+Inlining the module as base64 — a third larger and defeats streaming compilation. `wasm-pack` — it
+wraps `wasm-bindgen-cli` and writes its own `package.json`, which we want to own. `wasm-opt` — a
+binaryen dependency for the last ~15%; it is the upgrade if size matters.
+
+**Why:** the boundary keeps invariant 8 structural — JavaScript never renders — and the parts that
+are about JavaScript stay idiomatic and testable with `node --test`. Same API shape as Python means
+one set of docs and one mental model across languages.
+
+**Would invalidate this:** a profile showing the JSON crossing matters next to a model call, or a
+runtime the `web` target cannot load. Then the module changes; the TypeScript API does not.

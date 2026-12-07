@@ -5,13 +5,14 @@
 //! reads bytes out of Git and hands them to `promptfs-core`, which does the rendering.
 //!
 //! The same binary also hosts the subcommands that need no server: `check` and `render`
-//! today (D-036), `promptfs pull` later, which is an HTTP *client* of another instance
-//! rather than a second server (D-015).
+//! (D-036) and `eval` (D-041) today, `promptfs pull` later, which is an HTTP *client* of
+//! another instance rather than a second server (D-015).
 //!
 //! Phase 1 gives it a `POST /v1/prompts/render` endpoint over a bare fixture repo;
 //! nothing is wired up yet.
 
 mod cli;
+mod eval;
 pub mod rollout;
 
 fn main() {

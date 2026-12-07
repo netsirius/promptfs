@@ -229,6 +229,31 @@ The first target of a deployment is its **stable** target and every other one is
 **canary**. `rollout.apply` is optional and only read by rollback and promotion (§5.6); the
 router ignores it.
 
+### Eval format — `classifier.eval.yaml`
+
+Test cases for the prompt beside it, in promptfoo's test-case shape (D-041). `promptfs-server
+eval` runs them and exits non-zero on a regression, with JUnit XML and CTRF JSON for CI.
+
+```yaml
+description: Intent routing for support
+defaultTest:
+  assert:
+    - { type: not-contains, value: "{{" }      # nothing left unrendered
+tests:
+  - description: keeps the request verbatim
+    vars: { user_input: "Where is my parcel?" }
+    assert:
+      - { type: contains, value: "Where is my parcel?" }
+      - { type: regex, value: "billing|shipping" }
+
+# Optional, and only with --live: the author's own scripts, which read a JSON request on stdin.
+# provider: { command: [python3, scripts/call_model.py] }
+# grader:   { command: [python3, scripts/grade.py] }    # needed by llm-rubric
+```
+
+Without `--live` the output under test is the rendered prompt itself, so the default run needs
+no network, no key and no model.
+
 ## 5. Engine architecture (DB-less core)
 
 ### 5.1 Read pipeline — in-process (SDK, the hot path)

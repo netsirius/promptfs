@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "env": "production",
+  "version": "fnv1a64:00000000692e1f00",
+  "from_commit": "5f1c0de",
+  "from_commit_time": 1764630272,
+  "prompts": {
+    "support/reply": {
+      "strategy": "weighted",
+      "targets": [
+        {
+          "ref": "tags/v1.0.0",
+          "weight": 80,
+          "commit": "5f1c0de",
+          "blob": "e3b1a07",
+          "source": "---\nname: reply\ndescription: Answers a support ticket in the customer's language.\nmodel: gpt-4o-mini\ntemperature: 0.2\nconfig:\n  max_tokens: 300\ninputs:\n  question: { type: string }\n  customer_tier: { type: string, default: standard }\n---\n{{ role(\"system\") }}You are a support agent. The customer is on the {{ customer_tier }} plan.\n{{ role(\"user\") }}{{ question }}"
+        },
+        {
+          "ref": "tags/v1.1.0-rc.1",
+          "weight": 20,
+          "commit": "9a2b4c1",
+          "blob": "7d0f9e2",
+          "source": "---\nname: reply\ndescription: Answers a support ticket in the customer's language.\nmodel: gpt-4o-mini\ntemperature: 0.2\nconfig:\n  max_tokens: 300\ninputs:\n  question: { type: string }\n  customer_tier: { type: string, default: standard }\n---\n{{ role(\"system\") }}You are a concise, friendly support agent. The customer is on the {{ customer_tier }} plan.\n{{ role(\"user\") }}{{ question }}"
+        }
+      ]
+    }
+  }
+}

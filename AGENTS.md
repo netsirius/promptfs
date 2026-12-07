@@ -53,9 +53,10 @@ with typed, optional and defaulted inputs (D-033), compiles a prompt once into a
 failing on a missing input by name (D-029). `Deployments::parse` reads `deployments.yaml` into
 one `Ruleset` per environment (D-031), and a ruleset resolves a prompt and routing key to a
 target, stably and by weight (D-030, D-032). `promptfs-server` has the offline `check` and
-`render` subcommands (D-036), and `rollback` / `promote`, which rewrite `deployments.yaml` and
-publish it through `git2` as a commit or a GitHub pull request; the Alertmanager webhook logic
-behind them is framework-free and waits for the HTTP server (D-042). No `axum` yet.
+`render` subcommands (D-036), `eval`, which runs each prompt's `.eval.yaml` cases (D-041), and
+`rollback` / `promote`, which rewrite `deployments.yaml` and publish it through `git2` as a commit
+or a GitHub pull request; the Alertmanager webhook logic behind them is framework-free and waits
+for the HTTP server (D-042). No `axum` yet.
 Everything else below is decided but not built — this file records decisions already made
 so agents don't re-litigate them. Full spec, pipelines and rationale:
 [`docs/architecture.md`](docs/architecture.md) — read it on demand, not by default.
@@ -85,11 +86,12 @@ promptfs/
 │   │                     # NO git2 · NO tokio · NO network · sync and pure
 │   ├── promptfs-server/  # core + git2 + axum + moka + webhooks + SSE
 │   │                     # binary also hosts `promptfs pull` (HTTP client mode)
-│   └── promptfs-py/      # core + pyo3 → abi3 wheel
+│   ├── promptfs-py/      # core + pyo3 → abi3 wheel
+│   └── promptfs-wasm/    # core + wasm-bindgen → the TypeScript SDK's module (D-043)
 ├── studio/               # React 18 + TS + Vite + Tailwind + Monaco
 ├── sdks/
 │   ├── python/           # idiomatic wrapper over promptfs-py
-│   └── typescript/       # phase 4b, core via wasm
+│   └── typescript/       # npm `promptfs`, Node + browsers, core via wasm (D-043)
 └── fixtures/             # sample prompt repos used by tests
 ```
 
@@ -114,6 +116,7 @@ dependency, for code that never reads a repo.
 | Static assets | `rust-embed` | Studio build embedded at compile time |
 | Python bindings | `pyo3` + `maturin`, `abi3` | One wheel per platform covers Python 3.8+ |
 | Wheel CI | `cibuildwheel` | ~5 artifacts per release |
+| TypeScript bindings | `wasm-bindgen` (`--target web`), no `wasm-pack` | One module for Node and browsers. See D-043 |
 | Frontend | React 18, TypeScript, Vite, Tailwind | |
 | Editor | `@monaco-editor/react` | Diff view included |
 | Client state | TanStack Query (server) + Zustand (UI) | |
@@ -184,6 +187,10 @@ delimited by `---`, then a Jinja2 body. The body may split itself into chat mess
 replaced prompt; `x-<producer>-<name>` keys are reserved for producers and kept as written; a prompt
 file never has a `type` key, so OKF consumers skip it (D-040).
 
+Eval file: promptfoo's test-case shape — `tests[]` of `description`, `vars`, `assert[]`,
+`threshold`, plus `defaultTest` — against the sibling prompt. Optional `provider` and `grader`
+are argv commands that run only under `--live` (D-041).
+
 Deployment file: `deployments.<namespace>/<name>.environments.<env>` with `strategy` and
 weighted `targets`, each target a Git ref (`tags/v1.2.0`, `heads/main`). It is read at the
 control ref, `heads/main` unless configured, and a prompt with no entry for an environment
@@ -222,10 +229,14 @@ cargo fmt
 cargo run -p promptfs-server      # dev server — placeholder until the render endpoint lands
 cargo run -p promptfs-server -- check DIR                    # compile every prompt (D-036)
 cargo run -p promptfs-server -- render FILE --vars-file v.json [--messages]
+cargo run -p promptfs-server -- eval DIR [--junit j.xml] [--json r.json] [--live]  # D-041
 cargo run -p promptfs-server -- rollback support/classifier --env production --dry-run (D-042)
 
 cd sdks/python && python -m venv .venv && .venv/bin/pip install maturin \
   && .venv/bin/maturin develop --extras test && .venv/bin/python -m pytest -q tests   # D-039
+
+cd sdks/typescript && npm ci && npm run build && npm test          # D-043; needs wasm-bindgen-cli 0.2.130
+cd sdks/typescript && npm run test:browser                           # same module in headless Chromium
 
 cd studio && npm run dev          # phase 3: Studio dev server (proxies to :8080)
 cd studio && npm run build        # phase 3: produces studio/dist/, consumed by rust-embed
