@@ -7,11 +7,26 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# `https`: rollback and promotion push to the customer's remote (D-042). Fetching for webhooks
+# needs it too (invariant 5). No `ssh`: tokens over HTTPS are what CI and servers have.
+git2 = { version = "0.21", features = ["https"] }
 promptfs-core = { path = "../promptfs-core" }
-serde_json = "1.0"
+# A YAML 1.2 event parser that reports where each scalar sits, so rollback can rewrite one
+# weight and keep the author's comments. serde_yaml_ng cannot. See D-042.
+saphyr-parser = "0.4"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 serde_yaml_ng = "0.10"
 regex = "1"
 # `default-features = false` drops `resolve-http` (reqwest + rustls): a schema in an eval file
 # must not make `eval` reach the network. See D-041.
 jsonschema = { version = "0.64", default-features = false }
+thiserror = "2"
+# Blocking HTTP for one call: opening a pull request on GitHub (D-042). Small and sync, which is
+# all a CLI call needs; revisit once axum brings a tokio-based client. `native-tls` instead of
+# the default rustls: libgit2 already links OpenSSL for `https`, and one TLS stack is enough.
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
+
+[dev-dependencies]
+# Fixture repos are built in a temporary directory so a failing test leaves nothing behind.
+tempfile = "3"

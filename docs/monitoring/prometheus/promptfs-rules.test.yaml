@@ -1,0 +1,79 @@
+# Unit tests for promptfs-rules.yaml: promtool test rules promptfs-rules.test.yaml
+rule_files:
+  - promptfs-rules.yaml
+
+evaluation_interval: 30s
+
+tests:
+  # Stable: 10 calls/s at 1% errors. Canary: 1 call/s at 10% errors -> fires.
+  # A healthy second prompt sharing the metric must not fire.
+  - interval: 30s
+    input_series:
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="tags/v1.2.0", status_code="STATUS_CODE_UNSET"}'
+        values: '0+297x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="tags/v1.2.0", status_code="STATUS_CODE_ERROR"}'
+        values: '0+3x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="heads/canary-gpt4o", status_code="STATUS_CODE_UNSET"}'
+        values: '0+27x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="heads/canary-gpt4o", status_code="STATUS_CODE_ERROR"}'
+        values: '0+3x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/summary", promptfs_environment="production", promptfs_ref="tags/v2.0.0", status_code="STATUS_CODE_UNSET"}'
+        values: '0+300x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/summary", promptfs_environment="production", promptfs_ref="heads/canary", status_code="STATUS_CODE_UNSET"}'
+        values: '0+30x60'
+    promql_expr_test:
+      - expr: promptfs:error_ratio:rate5m{promptfs_prompt="support/summary"}
+        eval_time: 20m
+        exp_samples:
+          - labels: 'promptfs:error_ratio:rate5m{promptfs_prompt="support/summary", promptfs_environment="production", promptfs_ref="heads/canary"}'
+            value: 0
+          - labels: 'promptfs:error_ratio:rate5m{promptfs_prompt="support/summary", promptfs_environment="production", promptfs_ref="tags/v2.0.0"}'
+            value: 0
+    alert_rule_test:
+      - alertname: PromptfsCanaryErrorRatioHigh
+        eval_time: 8m
+        exp_alerts: []
+      - alertname: PromptfsCanaryErrorRatioHigh
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              promptfs_action: rollback
+              promptfs_prompt: support/classifier
+              promptfs_environment: production
+              promptfs_ref: heads/canary-gpt4o
+            exp_annotations:
+              summary: "Canary heads/canary-gpt4o of support/classifier (production) has a high error ratio"
+              description: "Error ratio 10% over 5m, against the rest of the traffic. PromptFS will set this ref's weight to 0."
+
+  # Same 10% canary error ratio, but only 0.1 calls/s (30 per 5 min): too few
+  # calls to judge, so no alert.
+  - interval: 30s
+    input_series:
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="tags/v1.2.0", status_code="STATUS_CODE_UNSET"}'
+        values: '0+297x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="tags/v1.2.0", status_code="STATUS_CODE_ERROR"}'
+        values: '0+3x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="heads/canary-gpt4o", status_code="STATUS_CODE_UNSET"}'
+        values: '0+2.7x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="heads/canary-gpt4o", status_code="STATUS_CODE_ERROR"}'
+        values: '0+0.3x60'
+    alert_rule_test:
+      - alertname: PromptfsCanaryErrorRatioHigh
+        eval_time: 20m
+        exp_alerts: []
+
+  # The stable target being worse than the canary never fires: only the
+  # minority target is a rollback candidate.
+  - interval: 30s
+    input_series:
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="tags/v1.2.0", status_code="STATUS_CODE_UNSET"}'
+        values: '0+270x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="tags/v1.2.0", status_code="STATUS_CODE_ERROR"}'
+        values: '0+30x60'
+      - series: 'traces_span_metrics_calls_total{promptfs_prompt="support/classifier", promptfs_environment="production", promptfs_ref="heads/canary-gpt4o", status_code="STATUS_CODE_UNSET"}'
+        values: '0+30x60'
+    alert_rule_test:
+      - alertname: PromptfsCanaryErrorRatioHigh
+        eval_time: 20m
+        exp_alerts: []

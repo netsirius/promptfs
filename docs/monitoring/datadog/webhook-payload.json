@@ -1,0 +1,28 @@
+{
+  "version": "4",
+  "status": "firing",
+  "receiver": "datadog",
+  "groupLabels": {},
+  "commonLabels": {},
+  "commonAnnotations": {},
+  "externalURL": "$LINK",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "$ALERT_TITLE",
+        "promptfs_prompt": "$TAGS[promptfs_prompt]",
+        "promptfs_environment": "$TAGS[promptfs_environment]",
+        "promptfs_ref": "$TAGS[promptfs_ref]",
+        "promptfs_action": "rollback"
+      },
+      "annotations": {
+        "summary": "$ALERT_TITLE",
+        "datadog_transition": "$ALERT_TRANSITION",
+        "datadog_alert_id": "$ALERT_ID"
+      },
+      "generatorURL": "$LINK",
+      "fingerprint": "$ALERT_CYCLE_KEY"
+    }
+  ]
+}

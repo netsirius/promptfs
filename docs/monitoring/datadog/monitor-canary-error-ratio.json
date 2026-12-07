@@ -1,0 +1,20 @@
+{
+  "name": "PromptFS canary error ratio high (production)",
+  "type": "query alert",
+  "query": "sum(last_15m):( sum:promptfs.errors{promptfs_environment:production,promptfs_ref:heads/canary*} by {promptfs_prompt,promptfs_environment,promptfs_ref}.as_count() / sum:promptfs.calls{promptfs_environment:production,promptfs_ref:heads/canary*} by {promptfs_prompt,promptfs_environment,promptfs_ref}.as_count() ) * is_greater(sum:promptfs.calls{promptfs_environment:production,promptfs_ref:heads/canary*} by {promptfs_prompt,promptfs_environment,promptfs_ref}.as_count(), 300) > 0.05",
+  "message": "Canary {{promptfs_ref.name}} of {{promptfs_prompt.name}} ({{promptfs_environment.name}}) has an error ratio of {{value}} over 15 minutes.\n\n{{#is_alert}}@webhook-promptfs-rollback-production{{/is_alert}}",
+  "tags": [
+    "service:promptfs-canary"
+  ],
+  "priority": 2,
+  "options": {
+    "thresholds": {
+      "critical": 0.05
+    },
+    "notify_no_data": false,
+    "require_full_window": false,
+    "renotify_interval": 30,
+    "evaluation_delay": 60,
+    "include_tags": true
+  }
+}

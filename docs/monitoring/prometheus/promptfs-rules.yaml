@@ -1,0 +1,117 @@
+# Prometheus rules for PromptFS canaries. Input metrics come from
+# ../otel-collector/spanmetrics.yaml. Check with: promtool check rules promptfs-rules.yaml
+#
+# Every threshold marked PLACEHOLDER must be tuned to your traffic and error rates.
+#
+# "ref" below is one target of a prompt in an environment; "others" is the rest of
+# that prompt+environment's traffic (the stable target, plus any other canary).
+# Comparing against the others, not the overall ratio, keeps the canary from
+# diluting the baseline it is judged against.
+
+groups:
+  - name: promptfs-recording
+    interval: 30s
+    rules:
+      # Per ref ---------------------------------------------------------------
+      - record: promptfs:calls:rate5m
+        expr: |
+          sum by (promptfs_prompt, promptfs_environment, promptfs_ref) (
+            rate(traces_span_metrics_calls_total{promptfs_prompt!=""}[5m])
+          )
+      # The `or ... * 0` arm yields 0 for a ref that has had no errors yet;
+      # without it the ratio below would be missing instead of 0.
+      - record: promptfs:errors:rate5m
+        expr: |
+          sum by (promptfs_prompt, promptfs_environment, promptfs_ref) (
+            rate(traces_span_metrics_calls_total{promptfs_prompt!="", status_code="STATUS_CODE_ERROR"}[5m])
+          )
+          or
+          promptfs:calls:rate5m * 0
+      - record: promptfs:error_ratio:rate5m
+        expr: promptfs:errors:rate5m / promptfs:calls:rate5m
+      - record: promptfs:duration_seconds_bucket:rate5m
+        expr: |
+          sum by (promptfs_prompt, promptfs_environment, promptfs_ref, le) (
+            rate(traces_span_metrics_duration_seconds_bucket{promptfs_prompt!=""}[5m])
+          )
+      - record: promptfs:duration_seconds:p95_5m
+        expr: histogram_quantile(0.95, promptfs:duration_seconds_bucket:rate5m)
+
+      # Per prompt+environment (all refs) ----------------------------------------
+      - record: promptfs_env:calls:rate5m
+        expr: sum by (promptfs_prompt, promptfs_environment) (promptfs:calls:rate5m)
+      - record: promptfs_env:errors:rate5m
+        expr: sum by (promptfs_prompt, promptfs_environment) (promptfs:errors:rate5m)
+      - record: promptfs_env:error_ratio:rate5m
+        expr: promptfs_env:errors:rate5m / promptfs_env:calls:rate5m
+      - record: promptfs_env:duration_seconds_bucket:rate5m
+        expr: sum by (promptfs_prompt, promptfs_environment, le) (promptfs:duration_seconds_bucket:rate5m)
+
+      # Per ref, "everything except this ref" -------------------------------------
+      # group_right keeps the ref's labels, so each result is keyed by promptfs_ref.
+      - record: promptfs:calls_others:rate5m
+        expr: |
+          promptfs_env:calls:rate5m
+            - on (promptfs_prompt, promptfs_environment) group_right
+          promptfs:calls:rate5m
+      - record: promptfs:error_ratio_others:rate5m
+        expr: |
+          (
+            promptfs_env:errors:rate5m
+              - on (promptfs_prompt, promptfs_environment) group_right
+            promptfs:errors:rate5m
+          )
+          / promptfs:calls_others:rate5m
+      - record: promptfs:duration_seconds_others:p95_5m
+        expr: |
+          histogram_quantile(0.95,
+            promptfs_env:duration_seconds_bucket:rate5m
+              - on (promptfs_prompt, promptfs_environment, le) group_right
+            promptfs:duration_seconds_bucket:rate5m
+          )
+
+  - name: promptfs-alerts
+    rules:
+      # Fires for a ref whose error ratio is clearly worse than the rest of the
+      # traffic of the same prompt+environment. Every clause is required:
+      #  - relative AND absolute margin: 2x of 0.1% is noise, +1 point of 0.1% is not;
+      #  - minimum volume on both sides: with 20 calls, 1 error is 5% and means
+      #    nothing. 100 calls per 5 min is a PLACEHOLDER; below ~100 events a
+      #    ratio cannot separate a real regression from chance;
+      #  - the ref carries less traffic than the others: only a canary (minority
+      #    target) is ever rolled back, never the stable target;
+      #  - `for: 10m` absorbs one-off spikes and limits the cost of re-evaluating
+      #    every 30 s (see README, "Peeking").
+      - alert: PromptfsCanaryErrorRatioHigh
+        expr: |
+          (
+            promptfs:error_ratio:rate5m
+              > 2 * promptfs:error_ratio_others:rate5m + 0.01
+          )
+          and promptfs:calls:rate5m * 300 >= 100
+          and promptfs:calls_others:rate5m * 300 >= 100
+          and promptfs:calls:rate5m < promptfs:calls_others:rate5m
+        for: 10m
+        labels:
+          severity: critical
+          promptfs_action: rollback
+        annotations:
+          summary: "Canary {{ $labels.promptfs_ref }} of {{ $labels.promptfs_prompt }} ({{ $labels.promptfs_environment }}) has a high error ratio"
+          description: "Error ratio {{ $value | humanizePercentage }} over 5m, against the rest of the traffic. PromptFS will set this ref's weight to 0."
+
+      # Latency is reported to humans only, with no promptfs_action: a different
+      # model or a longer prompt is often slower on purpose, so a slower canary
+      # is a decision to make, not an automatic rollback.
+      - alert: PromptfsCanaryLatencyHigh
+        expr: |
+          promptfs:duration_seconds:p95_5m
+            > 1.5 * promptfs:duration_seconds_others:p95_5m
+          and promptfs:calls:rate5m * 300 >= 100
+          and promptfs:calls_others:rate5m * 300 >= 100
+          and promptfs:calls:rate5m < promptfs:calls_others:rate5m
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Canary {{ $labels.promptfs_ref }} of {{ $labels.promptfs_prompt }} ({{ $labels.promptfs_environment }}) is slower"
+          description: "p95 {{ $value | humanizeDuration }}, more than 1.5x the rest of the traffic."

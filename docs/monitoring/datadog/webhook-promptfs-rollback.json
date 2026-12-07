@@ -1,0 +1,7 @@
+{
+  "name": "promptfs-rollback-production",
+  "url": "https://promptfs.example.com/v1/webhooks/alertmanager",
+  "encode_as": "json",
+  "custom_headers": "{\"Authorization\": \"Bearer <PROMPTFS_PRODUCTION_WEBHOOK_TOKEN>\"}",
+  "payload": "{\n  \"version\": \"4\",\n  \"status\": \"firing\",\n  \"receiver\": \"datadog\",\n  \"groupLabels\": {},\n  \"commonLabels\": {},\n  \"commonAnnotations\": {},\n  \"externalURL\": \"$LINK\",\n  \"alerts\": [\n    {\n      \"status\": \"firing\",\n      \"labels\": {\n        \"alertname\": \"$ALERT_TITLE\",\n        \"promptfs_prompt\": \"$TAGS[promptfs_prompt]\",\n        \"promptfs_environment\": \"$TAGS[promptfs_environment]\",\n        \"promptfs_ref\": \"$TAGS[promptfs_ref]\",\n        \"promptfs_action\": \"rollback\"\n      },\n      \"annotations\": {\n        \"summary\": \"$ALERT_TITLE\",\n        \"datadog_transition\": \"$ALERT_TRANSITION\",\n        \"datadog_alert_id\": \"$ALERT_ID\"\n      },\n      \"generatorURL\": \"$LINK\",\n      \"fingerprint\": \"$ALERT_CYCLE_KEY\"\n    }\n  ]\n}"
+}

@@ -13,6 +13,7 @@
 
 mod cli;
 mod eval;
+pub mod rollout;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

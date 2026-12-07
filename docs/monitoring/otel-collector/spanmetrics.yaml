@@ -1,0 +1,109 @@
+# OpenTelemetry Collector (contrib distribution) config: turns spans that carry
+# PromptFS attributes into Prometheus metrics, per prompt, environment and ref.
+#
+# Resulting Prometheus series (exporter default translation: dots -> underscores,
+# unit and type suffixes added):
+#
+#   traces_span_metrics_calls_total{promptfs_prompt, promptfs_environment,
+#       promptfs_ref, service_name, span_name, span_kind, status_code}
+#   traces_span_metrics_duration_seconds_bucket{..., le}   (+ _sum, _count)
+#   promptfs_tokens_input_total / promptfs_tokens_output_total   (optional, see sum/promptfs)
+#
+#   status_code is one of STATUS_CODE_UNSET | STATUS_CODE_OK | STATUS_CODE_ERROR.
+#   Do not enable the feature gate spanmetrics.statusCodeConvention.useOtelPrefix:
+#   it renames that label to otel_status_code with values OK | ERROR and breaks
+#   the rules in ../prometheus/promptfs-rules.yaml.
+#
+# A span without promptfs.prompt gets no promptfs_* labels, which is why every
+# query in this directory filters on promptfs_prompt!="".
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+connectors:
+  # Newer collector releases name this component `span_metrics`; `spanmetrics`
+  # remains as a deprecated alias and works on older releases too.
+  spanmetrics:
+    # Default namespace, spelled out because every query depends on it.
+    namespace: traces.span.metrics
+    histogram:
+      # The default unit changes from ms to s across releases (feature gate
+      # connector.spanmetrics.useSecondAsDefaultMetricsUnit); pin it so the
+      # metric is always ..._duration_seconds_*.
+      unit: s
+      explicit:
+        # LLM calls are slow: buckets from 100 ms to 2 min.
+        buckets: [100ms, 250ms, 500ms, 1s, 2s, 4s, 8s, 15s, 30s, 60s, 120s]
+    dimensions:
+      # No `default`: spans without the attribute simply lack the label.
+      - name: promptfs.prompt
+      - name: promptfs.environment
+      - name: promptfs.ref
+      # promptfs.commit is also low-cardinality and safe to add here; it is left
+      # out because ref already identifies the canary. Never add rendered text,
+      # render variables or the routing key.
+    # One series per collector replica would double count in sums; drop it.
+    exclude_dimensions: [collector.instance.id]
+    metrics_flush_interval: 15s
+
+  # Optional: token usage per ref, summed from GenAI semantic-convention span
+  # attributes set by your model-call instrumentation. Needs those attributes
+  # on the same span as the promptfs.* attributes.
+  sum/promptfs:
+    spans:
+      promptfs.tokens.input:
+        source_attribute: gen_ai.usage.input_tokens
+        conditions:
+          - span.attributes["promptfs.prompt"] != nil
+        attributes:
+          - key: promptfs.prompt
+          - key: promptfs.environment
+          - key: promptfs.ref
+          - key: gen_ai.request.model
+      promptfs.tokens.output:
+        source_attribute: gen_ai.usage.output_tokens
+        conditions:
+          - span.attributes["promptfs.prompt"] != nil
+        attributes:
+          - key: promptfs.prompt
+          - key: promptfs.environment
+          - key: promptfs.ref
+          - key: gen_ai.request.model
+
+processors:
+  batch: {}
+  # The sum connector emits delta sums; Prometheus needs cumulative counters.
+  deltatocumulative: {}
+
+exporters:
+  # Pull model: add this endpoint as a Prometheus scrape target.
+  prometheus:
+    endpoint: 0.0.0.0:8889
+  # Push alternative (Prometheus started with --web.enable-remote-write-receiver,
+  # or Mimir/Thanos/Cortex). Use it in place of `prometheus` in the pipelines.
+  # prometheusremotewrite:
+  #   endpoint: http://prometheus:9090/api/v1/write
+  # Your existing trace backend (Tempo, Jaeger, a vendor...).
+  otlp/traces:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/traces, spanmetrics, sum/promptfs]
+    metrics/spanmetrics:
+      receivers: [spanmetrics]
+      exporters: [prometheus]
+    metrics/tokens:
+      receivers: [sum/promptfs]
+      processors: [deltatocumulative]
+      exporters: [prometheus]

@@ -12,7 +12,11 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use promptfs_core::{CompiledPrompt, DEPLOYMENTS_PATH, Deployments};
+use promptfs_core::{CompiledPrompt, DEPLOYMENTS_PATH, Deployments, GitRef};
+
+use crate::rollout::git::GitStore;
+use crate::rollout::github::{GitHub, PullRequestDraft, PullRequestError, PullRequests};
+use crate::rollout::{self, ApplyMode, Edit, Executor, Operation, Request, Rollout, Scope, Store};
 
 /// The directory every prompt lives under, and the suffix that marks a file as one (§4).
 pub(crate) const PROMPTS_DIR: &str = "prompts";
@@ -37,6 +41,26 @@ usage:
       command, and llm-rubric assertions through the grader command. --junit
       writes JUnit XML, --json a CTRF report (`-` is stdout). --show-output puts
       the output under test into failure reports. Exits 1 if any case fails.
+
+  promptfs-server rollback PROMPT --env ENV [--ref REF] [OPTIONS]
+      Set the canary's weight to 0 in .promptfs/deployments.yaml: the target
+      named by --ref, or every target but the first (the stable one).
+
+  promptfs-server promote PROMPT --env ENV [--ref REF] [--weight N] [OPTIONS]
+      With --weight, move the canary to N and give the difference to the
+      stable target. Without it, make the canary the stable target.
+
+  Options for rollback and promote:
+      --mode commit|pull_request  override rollout.apply for this prompt
+                                  (default: what the file declares, else
+                                  pull_request)
+      --repo DIR                  repository (default: .)
+      --branch NAME               control branch (default: main)
+      --remote NAME               remote to fetch and push (default: origin
+                                  if it exists; --no-remote stays local)
+      --dry-run                   print the rewritten file, write nothing
+      A push reads its token from PROMPTFS_GIT_TOKEN or GITHUB_TOKEN; a pull
+      request on GitHub uses GITHUB_TOKEN and GITHUB_API_URL.
 ";
 
 /// Exit codes: 0 everything passed, 1 a prompt or the deployments file is invalid, 2 the
@@ -51,6 +75,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
     let result = match args.first().map(String::as_str) {
         Some("check") => check(&args[1..], out),
         Some("render") => render(&args[1..], stdin, out),
+        Some(action @ ("rollback" | "promote")) => rollout_command(action, &args[1..], out),
         Some("eval") => return crate::eval::run(&args[1..], out, err),
         Some("-h" | "--help" | "help") => {
             let _ = out.write_all(USAGE.as_bytes());
@@ -142,6 +167,9 @@ fn check(args: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
         match read_utf8(&deployments) {
             Ok(source) => match Deployments::parse(&source) {
                 Ok(deployments) => {
+                    if let Err(error) = rollout::check_modes(&source) {
+                        problems.push(error.to_string());
+                    }
                     for ruleset in deployments.rulesets() {
                         let mut deployed: Vec<_> =
                             ruleset.deployments().map(|(address, _)| address).collect();
@@ -149,9 +177,9 @@ fn check(args: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
                         for address in deployed {
                             if let Some(successor) = superseded.get(address) {
                                 warnings.push(format!(
-                                        "warning: {address} is superseded by {successor} but still deployed in {}",
-                                        ruleset.environment()
-                                    ));
+                                    "warning: {address} is superseded by {successor} but still deployed in {}",
+                                    ruleset.environment()
+                                ));
                             }
                         }
                     }
@@ -303,6 +331,131 @@ fn render(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write) -> Result<
         out.write_all(body.as_bytes())?;
     }
     Ok(OK)
+}
+
+// ── rollback · promote ─────────────────────────────────────────────────────────────────
+
+fn rollout_command(action: &str, args: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
+    let mut prompt = None;
+    let (mut environment, mut canary, mut weight, mut mode) = (None, None, None, None);
+    let (mut repo, mut branch) = (PathBuf::from("."), String::from("main"));
+    let (mut remote, mut no_remote, mut dry_run) = (None, false, false);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = |flag: &str| {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| Failure::Usage(format!("{flag} needs a value")))
+        };
+        match arg.as_str() {
+            "--env" => environment = Some(value("--env")?),
+            "--ref" => {
+                let git_ref = value("--ref")?;
+                canary = Some(GitRef::parse(&git_ref).map_err(|e| Failure::Usage(e.to_string()))?);
+            }
+            "--weight" if action == "promote" => {
+                let n = value("--weight")?;
+                weight =
+                    Some(n.parse().map_err(|_| {
+                        Failure::Usage(format!("--weight {n} is not a whole number"))
+                    })?);
+            }
+            "--mode" => {
+                let m = value("--mode")?;
+                mode = Some(ApplyMode::parse(&m).ok_or_else(|| {
+                    Failure::Usage(format!("--mode {m}: expected commit or pull_request"))
+                })?);
+            }
+            "--repo" => repo = PathBuf::from(value("--repo")?),
+            "--branch" => branch = value("--branch")?.trim_start_matches("heads/").to_string(),
+            "--remote" => remote = Some(value("--remote")?),
+            "--no-remote" => no_remote = true,
+            "--dry-run" => dry_run = true,
+            flag if flag.starts_with("--") => {
+                return Err(Failure::Usage(format!("unknown flag {flag}")));
+            }
+            name if prompt.is_none() => prompt = Some(name.to_string()),
+            _ => return Err(Failure::Usage(format!("{action} takes one prompt"))),
+        }
+    }
+    let prompt = prompt.ok_or_else(|| Failure::Usage(format!("{action} needs a prompt")))?;
+    let environment = environment.ok_or_else(|| Failure::Usage(format!("{action} needs --env")))?;
+    let operation = match action {
+        "rollback" => Operation::Rollback { canary },
+        _ => Operation::Promote { canary, weight },
+    };
+    let request = Request {
+        scope: Scope {
+            prompt,
+            environment,
+        },
+        operation,
+        mode,
+        reason: None,
+    };
+
+    let remote = if no_remote {
+        None
+    } else {
+        remote.or_else(|| default_remote(&repo))
+    };
+    let pull_requests = remote.as_deref().map(|name| provider(&repo, name));
+    let store = GitStore {
+        repo,
+        branch,
+        remote,
+        pull_requests,
+    };
+
+    if dry_run {
+        let snapshot = store.read().map_err(|e| Failure::Invalid(e.to_string()))?;
+        match rollout::edit::apply(&snapshot.source, &request.scope, &request.operation) {
+            Ok(Edit::Changed { source, summary }) => {
+                writeln!(out, "# {summary}")?;
+                out.write_all(source.as_bytes())?;
+            }
+            Ok(Edit::Unchanged { summary }) => writeln!(out, "{summary} (nothing to change)")?,
+            Err(e) => return Err(Failure::Invalid(e.to_string())),
+        }
+        return Ok(OK);
+    }
+    let outcome = Rollout { store }
+        .execute(&request)
+        .map_err(|e| Failure::Invalid(e.to_string()))?;
+    writeln!(out, "{outcome}")?;
+    Ok(OK)
+}
+
+/// `origin` when the repository has it: what a CI checkout and a fresh clone both call it.
+fn default_remote(repo: &Path) -> Option<String> {
+    let repository = git2::Repository::open(repo).ok()?;
+    repository
+        .find_remote("origin")
+        .ok()
+        .map(|_| "origin".to_string())
+}
+
+/// The provider for the remote's host. Built lazily into an error so that `--mode commit` works
+/// without a GitHub token.
+fn provider(repo: &Path, remote: &str) -> Box<dyn PullRequests> {
+    let url = git2::Repository::open(repo).ok().and_then(|r| {
+        r.find_remote(remote)
+            .ok()
+            .and_then(|r| r.url().ok().map(String::from))
+    });
+    match url.as_deref().map(GitHub::from_remote_url) {
+        Some(Ok(github)) => Box::new(github),
+        Some(Err(e)) => Box::new(Unavailable(e.to_string())),
+        None => Box::new(Unavailable(format!("remote {remote} has no URL"))),
+    }
+}
+
+struct Unavailable(String);
+
+impl PullRequests for Unavailable {
+    fn open(&self, _: &PullRequestDraft) -> Result<String, PullRequestError> {
+        Err(PullRequestError::Http(self.0.clone()))
+    }
 }
 
 #[cfg(test)]
@@ -526,6 +679,84 @@ Be brief.
         let (code, _, err) = cli(&["render", "x.prompt.md", "--vars", "{}"], "");
         assert_eq!(code, USAGE_ERROR);
         assert!(err.contains("unknown flag --vars"));
+    }
+
+    /// A repository with one commit on main holding a two-target deployment.
+    fn deployed_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join(".promptfs")).unwrap();
+        fs::write(
+            dir.path().join(DEPLOYMENTS_PATH),
+            "deployments:\n  support/classifier:\n    environments:\n      production:\n        targets:\n          - ref: tags/v1\n            weight: 90\n          - ref: heads/canary\n            weight: 10\n",
+        )
+        .unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(DEPLOYMENTS_PATH)).unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(Some("refs/heads/main"), &sig, &sig, "seed", &tree, &[])
+            .unwrap();
+        dir
+    }
+
+    #[test]
+    fn rollback_dry_run_prints_the_rewrite_and_writes_nothing() {
+        let dir = deployed_repo();
+        let repo = dir.path().to_string_lossy().into_owned();
+        let args = [
+            "rollback",
+            "support/classifier",
+            "--env",
+            "production",
+            "--repo",
+            &repo,
+            "--dry-run",
+        ];
+        let (code, out, err) = cli(&args, "");
+        assert_eq!(code, OK, "{err}");
+        assert!(
+            out.contains("heads/canary\n            weight: 0\n"),
+            "{out}"
+        );
+        let on_disk = fs::read_to_string(dir.path().join(DEPLOYMENTS_PATH)).unwrap();
+        assert!(on_disk.contains("weight: 10"));
+    }
+
+    #[test]
+    fn promote_commits_locally_without_a_remote() {
+        let dir = deployed_repo();
+        let repo = dir.path().to_string_lossy().into_owned();
+        let args = [
+            "promote",
+            "support/classifier",
+            "--env",
+            "production",
+            "--weight",
+            "50",
+            "--repo",
+            &repo,
+            "--mode",
+            "commit",
+        ];
+        let (code, out, err) = cli(&args, "");
+        assert_eq!(code, OK, "{err}");
+        assert!(out.contains("not pushed"), "{out}");
+        let git = git2::Repository::open(dir.path()).unwrap();
+        let head = git.find_reference("refs/heads/main").unwrap();
+        let commit = head.peel_to_commit().unwrap();
+        let message = commit.summary().unwrap().unwrap_or_default().to_string();
+        assert!(
+            message.starts_with("promptfs: promote support/classifier"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn weight_is_only_a_promote_flag() {
+        let (code, _, err) = cli(&["rollback", "a/b", "--env", "p", "--weight", "5"], "");
+        assert_eq!(code, USAGE_ERROR);
+        assert!(err.contains("unknown flag --weight"), "{err}");
     }
 
     #[test]
