@@ -1,22 +1,150 @@
+<div align="center">
+
 # PromptFS
 
-Git-native, DB-less prompt manager. Prompts live in your Git repo as Markdown +
-YAML frontmatter + Jinja2; PromptFS resolves, renders and canary-routes them, with the
-Studio UI embedded in a single Rust binary.
+**Git-native prompt management. Version, deploy and canary your prompts like code.**
 
-- **No database.** Git is the only source of truth.
-- **Stateless.** Any instance comes up cold and serves correctly.
-- **In-process.** The SDK embeds the same compiled engine the server runs, so resolving
-  a prompt costs no network call and your render variables never leave your process.
-- **Not a dependency of your uptime.** An SDK with a synced bundle keeps serving while
+[![CI](https://github.com/netsirius/promptfs/actions/workflows/ci.yml/badge.svg)](https://github.com/netsirius/promptfs/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
+![Status: early development](https://img.shields.io/badge/status-early%20development-orange)
+
+</div>
+
+Prompts change behaviour as much as code does, yet most teams edit them in a dashboard
+backed by someone else's database. PromptFS keeps every prompt in **your Git repository**,
+reviewed in pull requests like any other change, and adds what a file format alone cannot:
+**deciding which version each environment serves, and rolling a new one out gradually.**
+
+- **Git is the only source of truth.** No database, nothing to migrate or back up. Every
+  version is a commit; rolling back is a revert.
+- **Deploys are declarative.** One YAML file says which Git ref serves `production` and
+  which serves `staging`. Promoting a prompt is a merged pull request.
+- **Canary and A/B built in.** Split traffic between versions by weight. The same user, or
+  the same retried request, always lands on the same version.
+- **One engine, everywhere.** A single Rust core parses, renders and routes. The same
+  compiled code is meant to run in the server, inside your app through the SDKs, and in the
+  browser via WebAssembly, so what you preview is exactly what your app sends.
+- **Off your critical path.** SDKs render in-process from a synced bundle: no network hop
+  per call, render variables never leave your process, and your app keeps serving if
   PromptFS is down.
-- **Fast.** < 5 ms p99 on the server's cached render path; microseconds in-process.
 
-Status: early development, phase 1 (core engine). See [AGENTS.md](AGENTS.md) for the
-architecture and the decisions already locked in, and the
-[phase 1 milestone](https://github.com/netsirius/promptfs/milestone/1) for what's in
-progress.
+## How it works
+
+Prompts are Markdown files with YAML frontmatter and a Jinja2 body:
+
+```markdown
+---
+name: responder
+description: Answers support questions.
+model: gpt-4o-mini
+temperature: 0.2
+inputs:
+  question: { type: string }
+  tier:     { type: string, default: "free" }
+  turns:    { type: array, default: [] }
+---
+{{ role("system") }}
+You are a support agent for a {{ tier }} customer. Answer briefly.
+{{ history(turns) }}
+{{ role("user") }}
+{{ question }}
+```
+
+Inputs are declared and typed, so a missing variable fails by name instead of rendering an
+empty hole. `role()` and `history()` turn one file into a list of chat messages.
+
+Deployments live next to them, in `.promptfs/deployments.yaml`:
+
+```yaml
+deployments:
+  support/responder:
+    environments:
+      production:
+        strategy: canary
+        targets:
+          - ref: "tags/v1.2.0"         # 90% of traffic
+            weight: 90
+          - ref: "heads/concise-tone"  # 10% try the new wording
+            weight: 10
+      staging:
+        targets:
+          - ref: "heads/main"
+            weight: 100
+```
+
+Each request is hashed with a routing key (a user id, a trace id) into one of 10,000 fixed
+buckets, and each version owns a slice of them. Assignment is sticky, and moving from 10% to
+25% only reassigns the buckets at the edge: users already on the canary stay there.
+
+```
+your-repo/
+├── .promptfs/deployments.yaml          which ref each environment serves
+└── prompts/<namespace>/<name>.prompt.md
+```
+
+## Try it
+
+The offline CLI works today, on any directory that follows the layout above. No server and
+no Git access needed.
+
+```bash
+git clone https://github.com/netsirius/promptfs && cd promptfs
+
+# Compile every prompt and validate deployments.yaml. Exits non-zero on any error: drop it into CI.
+cargo run -p promptfs-server -- check path/to/your-repo
+
+# Render a prompt exactly as an SDK will send it, as plain text or as chat messages.
+echo '{"question": "How do I rotate my API key?", "tier": "pro"}' |
+  cargo run -p promptfs-server -- render path/to/responder.prompt.md --vars-file - --messages
+```
+
+```json
+[
+  { "role": "system", "content": "You are a support agent for a pro customer. Answer briefly." },
+  { "role": "user",   "content": "How do I rotate my API key?" }
+]
+```
+
+## Roadmap
+
+PromptFS is in early development. The core engine is built and tested; the server and
+SDKs are designed but not yet built. Every milestone ships something usable on its own.
+
+| Milestone | Scope | Status |
+|---|---|---|
+| **v0.1 · Foundations** | Prompt format v1 (typed inputs, chat roles, config), weighted router with fixed buckets, `deployments.yaml`, `check` and `render` CLI, core built for wasm | Core done · Git reads and render endpoint in progress |
+| **v0.2 · Server** | Reads from bare Git repos, webhook-driven refresh, bundle distribution over SSE, cache, metrics and health checks | Planned |
+| **v0.3 · Adoption** | Python SDK, MCP server, OpenTelemetry attribution, `eval.yaml` runner and a GitHub Action for pull requests, importers from other formats | Planned |
+| **v0.4 · Expansion** | TypeScript SDK on wasm, framework adapters, Studio UI with live preview, shared partials, bundles on a CDN | Planned |
+
+Progress is tracked in the [milestones](https://github.com/netsirius/promptfs/milestones).
+
+## Design principles
+
+A few decisions shape everything else, including the parts not yet built:
+
+- **Not an LLM gateway.** PromptFS returns the rendered prompt, model and temperature; your
+  app calls the provider. It never holds your provider keys in production.
+- **Observable by default.** Every render result carries the Git ref and commit it came from, so
+  any trace can be attributed to a prompt version.
+- **Fast by construction.** Prompts are compiled once and rendered from a cached AST. The
+  targets are under 5 ms p99 on the server and microseconds in-process.
+
+The architecture, the invariants and the reasoning behind each decision are in
+[`docs/architecture.md`](docs/architecture.md), [`docs/decisions.md`](docs/decisions.md) and
+[`AGENTS.md`](AGENTS.md).
+
+## Contributing
+
+```bash
+cargo test --workspace
+cargo clippy --workspace -- -D warnings
+cargo fmt --check
+```
+
+Read [`AGENTS.md`](AGENTS.md) before a non-trivial change: it lists the invariants every
+contribution must keep.
 
 ## License
 
-MIT
+[MIT](Cargo.toml)
