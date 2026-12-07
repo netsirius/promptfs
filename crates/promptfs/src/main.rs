@@ -14,6 +14,7 @@ mod cli;
 mod diff;
 mod eval;
 mod git;
+mod import;
 pub mod rollout;
 
 fn main() {
