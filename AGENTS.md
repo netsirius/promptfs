@@ -200,7 +200,10 @@ Deployment file: `deployments.<namespace>/<name>.environments.<env>` with `strat
 weighted `targets`, each target a Git ref (`tags/v1.2.0`, `heads/main`). It is read at the
 control ref, `heads/main` unless configured, and a prompt with no entry for an environment
 is not served there (D-022, D-023). The first target is the stable one; an optional
-`rollout.apply: pull_request | commit` per prompt says how rollback and promotion land (D-042).
+`rollout.apply: pull_request | commit` per prompt says how rollback and promotion land (D-042). `strategy: match`
+adds ordered `rules` of `when` (attribute → value or list) and their own targets, tried before the
+default targets, with the caller's routing attributes; `experiment:` names what a deployment
+measures and travels as `promptfs.experiment` (D-048).
 
 Prompts are addressed as `<namespace>/<name>`, refs are always fully qualified
 (`tags/…`, `heads/…`) — never bare names.

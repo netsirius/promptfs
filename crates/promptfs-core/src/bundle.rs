@@ -19,7 +19,7 @@ use crate::deployments::{ResolveError, Ruleset};
 use crate::error::PromptError;
 use crate::message::Message;
 use crate::meta::PromptMeta;
-use crate::route::{Deployment, GitRef, RoutingKey, Target, fnv1a_64};
+use crate::route::{Condition, Deployment, GitRef, RouteAttributes, RoutingKey, Target, fnv1a_64};
 use crate::telemetry;
 
 /// The format this core writes and the highest it reads. Bumped only for a break the additive
@@ -52,7 +52,20 @@ pub enum BundlePrompt {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeployedPrompt {
+    /// `weighted`, or `match` when `rules` is not empty. An SDK refuses a strategy it does not
+    /// know rather than route it by weight (D-048).
     pub strategy: String,
+    pub targets: Vec<BundleTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<BundleRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<String>,
+}
+
+/// A segment as it travels: `when` is attribute → accepted values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BundleRule {
+    pub when: BTreeMap<String, Vec<String>>,
     pub targets: Vec<BundleTarget>,
 }
 
@@ -113,11 +126,8 @@ where
         .deployments()
         .map(|(address, deployment)| {
             let path = prompt_path(address);
-            let built = match build_targets(deployment, &path, &mut read) {
-                Ok(targets) => BundlePrompt::Deployed(DeployedPrompt {
-                    strategy: "weighted".to_string(),
-                    targets,
-                }),
+            let built = match build_deployed(deployment, &path, &mut read) {
+                Ok(deployed) => BundlePrompt::Deployed(deployed),
                 Err(error) => BundlePrompt::Broken { error },
             };
             (address.to_string(), built)
@@ -135,17 +145,52 @@ where
     bundle
 }
 
+/// The deployment with every target read and compiled: the default targets, then each rule's.
+/// The first failure breaks the whole prompt.
+fn build_deployed<F>(
+    deployment: &Deployment,
+    path: &str,
+    read: &mut F,
+) -> Result<DeployedPrompt, BrokenPrompt>
+where
+    F: FnMut(&GitRef, &str) -> Result<SourceAt, String>,
+{
+    let targets = build_targets(deployment.targets(), path, read)?;
+    let mut rules = Vec::with_capacity(deployment.rules().len());
+    for rule in deployment.rules() {
+        rules.push(BundleRule {
+            when: rule
+                .conditions()
+                .iter()
+                .map(|c| (c.attribute.clone(), c.values.clone()))
+                .collect(),
+            targets: build_targets(rule.targets(), path, read)?,
+        });
+    }
+    Ok(DeployedPrompt {
+        strategy: if rules.is_empty() {
+            "weighted"
+        } else {
+            "match"
+        }
+        .to_string(),
+        targets,
+        rules,
+        experiment: deployment.experiment().map(str::to_string),
+    })
+}
+
 /// Each target read and compiled, in declaration order; the first failure breaks the prompt.
 fn build_targets<F>(
-    deployment: &Deployment,
+    declared: &[Target],
     path: &str,
     read: &mut F,
 ) -> Result<Vec<BundleTarget>, BrokenPrompt>
 where
     F: FnMut(&GitRef, &str) -> Result<SourceAt, String>,
 {
-    let mut targets = Vec::with_capacity(deployment.targets().len());
-    for Target { git_ref, weight } in deployment.targets() {
+    let mut targets = Vec::with_capacity(declared.len());
+    for Target { git_ref, weight } in declared {
         let at = read(git_ref, path).map_err(|message| BrokenPrompt {
             file: path.to_string(),
             line: None,
@@ -187,12 +232,30 @@ fn content_version(bundle: &Bundle) -> String {
         match prompt {
             BundlePrompt::Deployed(deployed) => {
                 field(&deployed.strategy);
-                for target in &deployed.targets {
-                    field(&target.git_ref);
-                    field(&target.weight.to_string());
-                    field(&target.commit);
-                    field(&target.blob);
-                    field(&target.source);
+                let targets = |targets: &[BundleTarget], field: &mut dyn FnMut(&str)| {
+                    for target in targets {
+                        field(&target.git_ref);
+                        field(&target.weight.to_string());
+                        field(&target.commit);
+                        field(&target.blob);
+                        field(&target.source);
+                    }
+                };
+                targets(&deployed.targets, &mut field);
+                // Only when present, so a bundle without them keeps the version it always had.
+                for rule in &deployed.rules {
+                    field("rule");
+                    for (attribute, values) in &rule.when {
+                        field(attribute);
+                        for value in values {
+                            field(value);
+                        }
+                    }
+                    targets(&rule.targets, &mut field);
+                }
+                if let Some(experiment) = &deployed.experiment {
+                    field("experiment");
+                    field(experiment);
                 }
             }
             BundlePrompt::Broken { error } => {
@@ -312,6 +375,17 @@ impl LoadedBundle {
     /// Picks the target for `key`. Borrows everything: no allocation on the hit path
     /// (invariant 6).
     pub fn resolve(&self, prompt: &str, key: RoutingKey<'_>) -> Result<Resolved<'_>, RenderError> {
+        self.resolve_for(prompt, key, &[])
+    }
+
+    /// [`resolve`](Self::resolve) with the caller's attributes, which `strategy: match`
+    /// deployments route on (D-048). Attributes are caller data: they reach no error or result.
+    pub fn resolve_for(
+        &self,
+        prompt: &str,
+        key: RoutingKey<'_>,
+        attributes: RouteAttributes<'_>,
+    ) -> Result<Resolved<'_>, RenderError> {
         let (address, loaded) =
             self.prompts
                 .get_key_value(prompt)
@@ -324,7 +398,7 @@ impl LoadedBundle {
                 deployment,
                 targets,
             } => {
-                let (index, target) = deployment.pick_indexed(key);
+                let (index, target) = deployment.pick_indexed_for(key, attributes);
                 let loaded_target = &targets[index];
                 Ok(Resolved {
                     prompt: address,
@@ -334,6 +408,7 @@ impl LoadedBundle {
                     blob: &loaded_target.blob,
                     source: &loaded_target.source,
                     bundle_version: &self.version,
+                    experiment: deployment.experiment(),
                     compiled: &loaded_target.compiled,
                 })
             }
@@ -354,32 +429,61 @@ fn load_deployed(address: &str, deployed: DeployedPrompt) -> Result<LoadedPrompt
         line: None,
         message,
     };
-    let mut route = Vec::with_capacity(deployed.targets.len());
-    let mut targets = Vec::with_capacity(deployed.targets.len());
-    for target in deployed.targets {
-        let git_ref = GitRef::parse(&target.git_ref).map_err(|e| fail(e.to_string()))?;
-        let compiled =
-            CompiledPrompt::compile(&path, &target.source).map_err(|e| broken(&path, &e))?;
-        route.push(Target {
-            git_ref,
-            weight: target.weight,
-        });
-        targets.push(LoadedTarget {
-            commit: target.commit,
-            blob: target.blob,
-            source: target.source,
-            compiled,
-        });
+    // A strategy this SDK does not know is routed by nobody: a weighted pick of a `match`
+    // deployment would send every segment to the default targets (D-048).
+    match (deployed.strategy.as_str(), deployed.rules.is_empty()) {
+        ("weighted" | "canary", true) | ("match", false) => {}
+        (strategy, _) => {
+            return Err(fail(format!(
+                "strategy `{strategy}` with {} rule(s) is not one this SDK routes; upgrade it",
+                deployed.rules.len()
+            )));
+        }
     }
-    let deployment = Deployment::new(address, route).map_err(|e| fail(e.to_string()))?;
+    let mut targets = Vec::new();
+    let mut load = |declared: Vec<BundleTarget>| -> Result<Vec<Target>, BrokenPrompt> {
+        let mut route = Vec::with_capacity(declared.len());
+        for target in declared {
+            let git_ref = GitRef::parse(&target.git_ref).map_err(|e| fail(e.to_string()))?;
+            let compiled =
+                CompiledPrompt::compile(&path, &target.source).map_err(|e| broken(&path, &e))?;
+            route.push(Target {
+                git_ref,
+                weight: target.weight,
+            });
+            targets.push(LoadedTarget {
+                commit: target.commit,
+                blob: target.blob,
+                source: target.source,
+                compiled,
+            });
+        }
+        Ok(route)
+    };
+    // Loaded in `Deployment::all_targets` order, so a pick's index is a position in `targets`.
+    let default = load(deployed.targets)?;
+    let mut rules = Vec::with_capacity(deployed.rules.len());
+    for rule in deployed.rules {
+        let conditions = rule
+            .when
+            .into_iter()
+            .map(|(attribute, values)| Condition { attribute, values })
+            .collect();
+        rules.push((conditions, load(rule.targets)?));
+    }
+    let deployment = if rules.is_empty() {
+        Deployment::new(address, default)
+    } else {
+        Deployment::with_rules(address, default, rules)
+    }
+    .map_err(|e| fail(e.to_string()))?
+    .with_experiment(deployed.experiment);
     Ok(LoadedPrompt::Deployed {
         deployment,
         targets,
     })
 }
 
-/// One prompt resolved for one key: the compiled target and the identity every render result
-/// carries (invariant 4).
 #[derive(Debug, Clone, Copy)]
 pub struct Resolved<'a> {
     pub prompt: &'a str,
@@ -390,6 +494,7 @@ pub struct Resolved<'a> {
     /// The raw prompt file. An escape hatch with no guarantees past this point.
     pub source: &'a str,
     pub bundle_version: &'a str,
+    pub experiment: Option<&'a str>,
     compiled: &'a CompiledPrompt,
 }
 
@@ -408,7 +513,8 @@ impl<'a> Resolved<'a> {
 
     /// The `promptfs.*` attributes for the caller's current span. Names are contract; values
     /// are borrowed, so stamping a span allocates nothing here. See D-038.
-    pub fn attributes(&self) -> [(&'static str, &'a str); 6] {
+    /// The six identity attributes, and `promptfs.experiment` when the deployment names one.
+    pub fn attributes(&self) -> impl Iterator<Item = (&'static str, &'a str)> + use<'a> {
         [
             (telemetry::PROMPT, self.prompt),
             (telemetry::ENVIRONMENT, self.environment),
@@ -417,6 +523,8 @@ impl<'a> Resolved<'a> {
             (telemetry::SOURCE_OID, self.blob),
             (telemetry::BUNDLE, self.bundle_version),
         ]
+        .into_iter()
+        .chain(self.experiment.map(|e| (telemetry::EXPERIMENT, e)))
     }
 }
 
@@ -675,7 +783,7 @@ deployments:
         let resolved = bundle
             .resolve("support/classifier", RoutingKey::new(SECRET))
             .unwrap();
-        let attributes = resolved.attributes();
+        let attributes: Vec<_> = resolved.attributes().collect();
         assert_eq!(attributes[0], ("promptfs.prompt", "support/classifier"));
         assert!(attributes.iter().all(|(_, value)| !value.contains(SECRET)));
         let names: Vec<_> = attributes.iter().map(|(name, _)| *name).collect();
@@ -690,5 +798,72 @@ deployments:
                 "promptfs.bundle"
             ]
         );
+    }
+
+    const SEGMENTED: &str = "\
+deployments:
+  support/classifier:
+    environments:
+      production:
+        strategy: match
+        experiment: exp-1
+        rules:
+          - when: { plan: pro }
+            targets:
+              - { ref: heads/exp, weight: 1 }
+        targets:
+          - { ref: tags/v1.2.0, weight: 1 }
+";
+
+    fn segmented() -> Bundle {
+        let deployments = Deployments::parse(SEGMENTED).unwrap();
+        build_bundle(deployments.ruleset("production").unwrap(), CONTROL, read)
+    }
+
+    #[test]
+    fn a_segmented_bundle_travels_and_routes_by_attributes() {
+        let bundle = segmented();
+        let json = serde_json::to_value(&bundle).unwrap();
+        let prompt = &json["prompts"]["support/classifier"];
+        assert_eq!(prompt["strategy"], "match");
+        assert_eq!(prompt["experiment"], "exp-1");
+        assert_eq!(prompt["rules"][0]["when"]["plan"][0], "pro");
+        assert_eq!(prompt["rules"][0]["targets"][0]["commit"], "bbb");
+
+        let round_trip: Bundle = serde_json::from_value(json).unwrap();
+        let loaded = LoadedBundle::load(round_trip).unwrap();
+        let key = RoutingKey::new("k");
+        let pro = loaded
+            .resolve_for("support/classifier", key, &[("plan", "pro")])
+            .unwrap();
+        assert_eq!((pro.git_ref, pro.commit), ("heads/exp", "bbb"));
+        let free = loaded.resolve("support/classifier", key).unwrap();
+        assert_eq!((free.git_ref, free.commit), ("tags/v1.2.0", "aaa"));
+        let attributes: Vec<_> = pro.attributes().collect();
+        assert!(attributes.contains(&(telemetry::EXPERIMENT, "exp-1")));
+        assert_eq!(attributes.len(), 7);
+    }
+
+    #[test]
+    fn rules_and_experiment_change_the_version_and_their_absence_does_not() {
+        assert_ne!(segmented().version, built().version);
+        let plain = serde_json::to_value(built()).unwrap();
+        let prompt = &plain["prompts"]["support/classifier"];
+        assert!(prompt.get("rules").is_none() && prompt.get("experiment").is_none());
+    }
+
+    #[test]
+    fn a_strategy_this_sdk_does_not_know_breaks_only_that_prompt() {
+        let mut bundle = built();
+        if let Some(BundlePrompt::Deployed(deployed)) = bundle.prompts.get_mut("support/classifier")
+        {
+            deployed.strategy = "bandit".into();
+        }
+        let loaded = LoadedBundle::load(bundle).unwrap();
+        let error = loaded
+            .resolve("support/classifier", RoutingKey::new("k"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("strategy `bandit`"), "{error}");
     }
 }

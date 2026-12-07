@@ -79,7 +79,9 @@ impl Bundle {
     /// object. Returns a dict the Python `Result` is built from.
     ///
     /// The GIL is released for the render, so other Python threads run meanwhile.
-    #[pyo3(signature = (prompt, routing_key, variables_json, messages=false))]
+    ///
+    /// `attributes` are the caller's routing attributes for `strategy: match` (D-048).
+    #[pyo3(signature = (prompt, routing_key, variables_json, messages=false, attributes=None))]
     fn render<'py>(
         &self,
         py: Python<'py>,
@@ -87,12 +89,18 @@ impl Bundle {
         routing_key: &str,
         variables_json: &str,
         messages: bool,
+        attributes: Option<Vec<(String, String)>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let variables: serde_json::Value = serde_json::from_str(variables_json)
             .map_err(|e| PyValueError::new_err(format!("variables are not valid JSON: {e}")))?;
+        let attributes = attributes.unwrap_or_default();
+        let pairs: Vec<(&str, &str)> = attributes
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         let resolved = self
             .0
-            .resolve(prompt, RoutingKey::new(routing_key))
+            .resolve_for(prompt, RoutingKey::new(routing_key), &pairs)
             .map_err(to_py)?;
         let rendered = py.detach(|| {
             if messages {
@@ -136,7 +144,7 @@ impl Bundle {
         result.set_item("blob", resolved.blob)?;
         result.set_item("bundle_version", resolved.bundle_version)?;
         result.set_item("source", resolved.source)?;
-        result.set_item("attributes", resolved.attributes().to_vec())?;
+        result.set_item("attributes", resolved.attributes().collect::<Vec<_>>())?;
         Ok(result)
     }
 }

@@ -233,6 +233,28 @@ The first target of a deployment is its **stable** target and every other one is
 **canary**. `rollout.apply` is optional and only read by rollback and promotion (§5.6); the
 router ignores it.
 
+**Segments and experiments (D-048).** `strategy: match` routes by attributes the caller
+passes (`routing_attributes={"plan": "pro"}` in Python, `routingAttributes` in TypeScript)
+before the weighted default. Rules are tried in order. Each `when` entry must hold: the
+attribute is present and equals the value, or one of the listed values. Each rule has its own
+weighted `targets`. `experiment:` names what a deployment measures and travels on every render
+as `promptfs.experiment`.
+
+```yaml
+      production:
+        strategy: match
+        experiment: concise-tone-2026-12
+        rules:
+          - when: { tenant: acme }
+            targets: [{ ref: "heads/acme-custom", weight: 100 }]
+          - when: { plan: [pro, enterprise] }
+            targets:
+              - { ref: "tags/v1.2.0", weight: 50 }
+              - { ref: "heads/concise-tone", weight: 50 }
+        targets:                     # everyone else
+          - { ref: "tags/v1.2.0", weight: 100 }
+```
+
 ### Eval format — `classifier.eval.yaml`
 
 Test cases for the prompt beside it, in promptfoo's test-case shape (D-041). `promptfs

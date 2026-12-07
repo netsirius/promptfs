@@ -28,6 +28,11 @@ export type Variables = Record<string, unknown>;
 export interface RenderOptions {
   /** Seeds canary weighting. Stable across a retry. Derived when absent (invariant 4). */
   routingKey?: string;
+  /**
+   * Select a segment of a `strategy: match` deployment, e.g. `{ plan: "pro" }` (D-048). Like
+   * the variables, they never leave the process and are never logged.
+   */
+  routingAttributes?: Readonly<Record<string, string>>;
 }
 
 /** A listener receives each result and how long the render took, in ms. Never the variables. */
@@ -90,6 +95,8 @@ export class Result {
   /** The prompt file's Git blob id: equal across refs exactly when the file is. */
   readonly sourceOid: string;
   readonly bundleVersion: string;
+  /** The deployment's `experiment:` name, when it has one (D-048). */
+  readonly experiment: string | null;
   /** The raw prompt file. An escape hatch with no guarantees past this point. */
   readonly source: string;
   readonly #attributes: readonly [string, string][];
@@ -107,6 +114,7 @@ export class Result {
     this.commit = raw.commit;
     this.sourceOid = raw.source_oid;
     this.bundleVersion = raw.bundle_version;
+    this.experiment = raw.attributes.find(([name]) => name === "promptfs.experiment")?.[1] ?? null;
     this.source = raw.source;
     this.#attributes = raw.attributes;
     Object.freeze(this);
@@ -210,7 +218,10 @@ export class BaseClient {
     const payload = JSON.stringify(variables);
     const key = options.routingKey || this.#deriveKey();
     const started = performance.now();
-    const envelope = JSON.parse(this.#bundle.render(prompt, key, payload, messages)) as Envelope;
+    const attributes = options.routingAttributes ? JSON.stringify(options.routingAttributes) : "";
+    const envelope = JSON.parse(
+      this.#bundle.render(prompt, key, payload, messages, attributes),
+    ) as Envelope;
     const elapsedMs = performance.now() - started;
     if ("error" in envelope) throw failure(envelope.error.kind, envelope.error.message);
     const result = new Result(envelope.ok);

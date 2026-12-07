@@ -12,7 +12,9 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use thiserror::Error;
 
-use crate::route::{Deployment, GitRef, RouteError, RoutingKey, Target};
+use crate::route::{
+    Condition, Deployment, GitRef, RouteAttributes, RouteError, RoutingKey, Target,
+};
 
 /// Where the file lives in a managed repo. Errors name it: the parser never sees a path, and
 /// there is only ever one such file per repository.
@@ -141,6 +143,16 @@ impl Ruleset {
     pub fn resolve(&self, prompt: &str, key: RoutingKey<'_>) -> Result<&Target, ResolveError> {
         Ok(self.deployment(prompt)?.pick(key))
     }
+
+    /// [`resolve`](Self::resolve), with the caller's attributes for `strategy: match` (D-048).
+    pub fn resolve_for(
+        &self,
+        prompt: &str,
+        key: RoutingKey<'_>,
+        attributes: RouteAttributes<'_>,
+    ) -> Result<&Target, ResolveError> {
+        Ok(self.deployment(prompt)?.pick_indexed_for(key, attributes).1)
+    }
 }
 
 /// The file as written. Private: nothing outside this module should route from it.
@@ -161,19 +173,40 @@ struct EnvironmentRule {
     #[serde(default)]
     strategy: Strategy,
     targets: Vec<TargetShape>,
+    /// Segments, tried in order before `targets`. Only with `strategy: match` (D-048).
+    #[serde(default)]
+    rules: Option<Vec<RuleShape>>,
+    /// What this deployment measures, carried on every render as `promptfs.experiment`.
+    #[serde(default)]
+    experiment: Option<String>,
 }
 
 impl EnvironmentRule {
     fn into_deployment(self, prompt: &str) -> Result<Deployment, RouteError> {
-        // Irrefutable today. A second strategy makes this stop compiling, which is the point:
-        // it must not be routed by weight just because this line was not revisited.
-        let Strategy::Weighted = self.strategy;
         let targets = self
             .targets
             .into_iter()
             .map(TargetShape::into_target)
             .collect::<Result<_, _>>()?;
-        Deployment::new(prompt, targets)
+        let deployment = match (self.strategy, self.rules) {
+            (Strategy::Weighted, None) => Deployment::new(prompt, targets)?,
+            // `rules` under a weighted strategy would be read by nobody: a typo for `match`, or
+            // a file written for a newer reader. Either way, refusing beats ignoring.
+            (Strategy::Weighted, Some(_)) => return Err(RouteError::RulesNeedMatch),
+            (Strategy::Match, None) => return Err(RouteError::MatchWithoutRules),
+            (Strategy::Match, Some(rules)) if rules.is_empty() => {
+                return Err(RouteError::MatchWithoutRules);
+            }
+            (Strategy::Match, Some(rules)) => {
+                let rules = rules
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, rule)| rule.into_parts(index + 1))
+                    .collect::<Result<_, _>>()?;
+                Deployment::with_rules(prompt, targets, rules)?
+            }
+        };
+        Ok(deployment.with_experiment(self.experiment))
     }
 }
 
@@ -187,6 +220,50 @@ enum Strategy {
     #[default]
     #[serde(alias = "canary")]
     Weighted,
+    /// Attribute rules first, then the weighted default (D-048).
+    Match,
+}
+
+#[derive(Deserialize)]
+struct RuleShape {
+    when: UniqueMap<WhenValues>,
+    targets: Vec<TargetShape>,
+}
+
+/// `plan: pro` or `plan: [pro, enterprise]`. Strings only: an attribute arrives as text, and a
+/// YAML `1` that silently never equals `"1"` would be a rule that never fires.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WhenValues {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl RuleShape {
+    fn into_parts(self, rule: usize) -> Result<(Vec<Condition>, Vec<Target>), RouteError> {
+        let conditions = self
+            .when
+            .0
+            .into_iter()
+            .map(|(attribute, values)| Condition {
+                attribute,
+                values: match values {
+                    WhenValues::One(value) => vec![value],
+                    WhenValues::Many(values) => values,
+                },
+            })
+            .collect();
+        let targets = self
+            .targets
+            .into_iter()
+            .map(TargetShape::into_target)
+            .collect::<Result<_, _>>()
+            .map_err(|cause| RouteError::InRule {
+                rule,
+                cause: Box::new(cause),
+            })?;
+        Ok((conditions, targets))
+    }
 }
 
 #[derive(Deserialize)]
@@ -536,5 +613,73 @@ mod tests {
         for err in errors {
             assert!(err.to_string().starts_with(DEPLOYMENTS_PATH), "{err}");
         }
+    }
+
+    const SEGMENTED: &str = "\
+deployments:
+  support/classifier:
+    environments:
+      production:
+        strategy: match
+        experiment: tone-2026-12
+        rules:
+          - when: { plan: [pro, enterprise] }
+            targets:
+              - { ref: heads/pro-tone, weight: 100 }
+          - when: { tenant: acme }
+            targets:
+              - { ref: heads/acme, weight: 100 }
+        targets:
+          - { ref: tags/v1.2.0, weight: 100 }
+";
+
+    #[test]
+    fn match_routes_by_attributes_before_the_default_targets() {
+        let deployments = parse(SEGMENTED);
+        let production = deployments.ruleset("production").unwrap();
+        let key = RoutingKey::new(TRACE_ID);
+        let pick = |attributes: &[(&str, &str)]| {
+            production
+                .resolve_for(CLASSIFIER, key, attributes)
+                .unwrap()
+                .git_ref
+                .as_str()
+                .to_string()
+        };
+        assert_eq!(pick(&[("plan", "enterprise")]), "heads/pro-tone");
+        assert_eq!(pick(&[("tenant", "acme")]), "heads/acme");
+        assert_eq!(pick(&[("plan", "free")]), "tags/v1.2.0");
+        let deployment = production.deployment(CLASSIFIER).unwrap();
+        assert_eq!(deployment.experiment(), Some("tone-2026-12"));
+        assert_eq!(deployment.rules().len(), 2);
+    }
+
+    #[test]
+    fn rules_without_match_and_match_without_rules_fail_the_file() {
+        let weighted = SEGMENTED.replace("strategy: match", "strategy: weighted");
+        assert!(
+            parse_err(&weighted)
+                .to_string()
+                .contains("`rules` need `strategy: match`")
+        );
+        let start = SEGMENTED.find("        rules:").unwrap();
+        let end = SEGMENTED
+            .find("        targets:\n          - { ref: tags")
+            .unwrap();
+        let no_rules = format!("{}{}", &SEGMENTED[..start], &SEGMENTED[end..]);
+        assert!(
+            parse_err(&no_rules)
+                .to_string()
+                .contains("needs at least one rule")
+        );
+    }
+
+    #[test]
+    fn a_rule_value_must_be_text() {
+        let numeric = SEGMENTED.replace("{ tenant: acme }", "{ tenant: 42 }");
+        assert!(matches!(
+            parse_err(&numeric),
+            DeploymentsError::InvalidFile { .. }
+        ));
     }
 }

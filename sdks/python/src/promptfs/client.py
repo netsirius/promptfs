@@ -55,6 +55,8 @@ class Result:
     commit: str
     source_oid: str
     bundle_version: str
+    #: The deployment's `experiment:` name, when it has one (D-048).
+    experiment: Optional[str]
     #: The raw prompt file. An escape hatch with no guarantees past this point.
     source: str
     _attributes: Tuple[Tuple[str, str], ...] = field(repr=False, default=())
@@ -124,15 +126,33 @@ class Client:
         self._listeners.append(listener)
         return listener
 
-    def render(self, prompt: str, /, *, routing_key: Optional[str] = None, **variables: Any) -> Result:
-        """Renders `prompt` as one string."""
-        return self._render(prompt, routing_key, variables, messages=False)
+    def render(
+        self,
+        prompt: str,
+        /,
+        *,
+        routing_key: Optional[str] = None,
+        routing_attributes: Optional[Mapping[str, str]] = None,
+        **variables: Any,
+    ) -> Result:
+        """Renders `prompt` as one string.
+
+        `routing_attributes` (`{"plan": "pro"}`) select a segment of a `strategy: match`
+        deployment (D-048). Like the variables, they are never logged or sent anywhere.
+        """
+        return self._render(prompt, routing_key, routing_attributes, variables, messages=False)
 
     def render_messages(
-        self, prompt: str, /, *, routing_key: Optional[str] = None, **variables: Any
+        self,
+        prompt: str,
+        /,
+        *,
+        routing_key: Optional[str] = None,
+        routing_attributes: Optional[Mapping[str, str]] = None,
+        **variables: Any,
     ) -> Result:
         """Renders `prompt` as chat messages, split on its `role()` calls (D-035)."""
-        return self._render(prompt, routing_key, variables, messages=True)
+        return self._render(prompt, routing_key, routing_attributes, variables, messages=True)
 
     def feedback(self, name: str, value: Union[float, int, bool, str]) -> None:
         """Records a score or an outcome on the current span, as an OpenTelemetry GenAI
@@ -143,6 +163,7 @@ class Client:
         self,
         prompt: str,
         routing_key: Optional[str],
+        routing_attributes: Optional[Mapping[str, str]],
         variables: Dict[str, Any],
         messages: bool,
     ) -> Result:
@@ -152,7 +173,14 @@ class Client:
         key = routing_key or self._derive_key()
         bundle = self._bundle
         started = _telemetry.now()
-        raw = bundle.render(prompt, key, payload, messages)
+        attributes = None
+        if routing_attributes:
+            # Strings only, as the rules compare text: a number would silently never match.
+            for name, value in routing_attributes.items():
+                if not isinstance(value, str):
+                    raise TypeError(f"routing attribute {name!r} must be a str")
+            attributes = list(routing_attributes.items())
+        raw = bundle.render(prompt, key, payload, messages, attributes)
         elapsed = _telemetry.now() - started
         result = _to_result(raw)
         extra = self._extra_attributes(result)
@@ -212,5 +240,6 @@ def _to_result(raw: Dict[str, Any]) -> Result:
         source_oid=raw["blob"],
         bundle_version=raw["bundle_version"],
         source=raw["source"],
+        experiment=dict(raw["attributes"]).get("promptfs.experiment"),
         _attributes=tuple(raw["attributes"]),
     )

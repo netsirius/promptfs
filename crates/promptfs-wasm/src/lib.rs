@@ -46,14 +46,24 @@ impl Bundle {
     /// Resolves `prompt` for `routing_key` and renders it with the variables, given as a JSON
     /// object. Returns a JSON envelope: `{"ok": result}` or `{"error": {"kind", "message"}}`, so
     /// the SDK can throw a typed error without this crate linking `js-sys`.
+    ///
+    /// `attributes_json` is a JSON object of string attributes for `strategy: match`
+    /// deployments (D-048), or empty for none.
     pub fn render(
         &self,
         prompt: &str,
         routing_key: &str,
         variables_json: &str,
         messages: bool,
+        attributes_json: &str,
     ) -> String {
-        let outcome = self.render_result(prompt, routing_key, variables_json, messages);
+        let outcome = self.render_result(
+            prompt,
+            routing_key,
+            variables_json,
+            messages,
+            attributes_json,
+        );
         let envelope = match &outcome {
             Ok(result) => Envelope::Ok(result),
             Err(error) => Envelope::Error(error),
@@ -69,6 +79,7 @@ impl Bundle {
         routing_key: &str,
         variables_json: &str,
         messages: bool,
+        attributes_json: &str,
     ) -> Result<RenderResult<'a>, Failure> {
         let variables: serde_json::Value =
             serde_json::from_str(variables_json).map_err(|e| Failure {
@@ -76,9 +87,22 @@ impl Bundle {
                 // serde_json's message carries a line and column, never the input text.
                 message: format!("variables are not valid JSON: {e}"),
             })?;
+        let attributes: BTreeMap<String, String> = if attributes_json.is_empty() {
+            BTreeMap::new()
+        } else {
+            // The message names a position, never the attribute values (caller data).
+            serde_json::from_str(attributes_json).map_err(|e| Failure {
+                kind: FailureKind::RenderFailed,
+                message: format!("routing attributes must be an object of strings: {e}"),
+            })?
+        };
+        let pairs: Vec<(&str, &str)> = attributes
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         let resolved = self
             .0
-            .resolve(prompt, RoutingKey::new(routing_key))
+            .resolve_for(prompt, RoutingKey::new(routing_key), &pairs)
             .map_err(Failure::from)?;
         let (body, messages) = if messages {
             let list = resolved.render_messages(&variables)?;
@@ -107,7 +131,7 @@ impl Bundle {
             source_oid: resolved.blob,
             bundle_version: resolved.bundle_version,
             source: resolved.source,
-            attributes: resolved.attributes(),
+            attributes: resolved.attributes().collect(),
         })
     }
 }
@@ -135,7 +159,7 @@ struct RenderResult<'a> {
     source_oid: &'a str,
     bundle_version: &'a str,
     source: &'a str,
-    attributes: [(&'static str, &'a str); 6],
+    attributes: Vec<(&'static str, &'a str)>,
 }
 
 #[derive(Serialize)]

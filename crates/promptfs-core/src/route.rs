@@ -15,6 +15,16 @@ pub enum RouteError {
     NoWeight,
     #[error("target {git_ref} has a weight too small to own one of the {BUCKETS} buckets")]
     BelowResolution { git_ref: String },
+    #[error("rule {rule}: `when` needs at least one attribute, each with at least one value")]
+    EmptyCondition { rule: usize },
+    #[error("rule {rule}: {cause}")]
+    InRule { rule: usize, cause: Box<RouteError> },
+    #[error(
+        "`rules` need `strategy: match`; a reader without it would route every request by weight"
+    )]
+    RulesNeedMatch,
+    #[error("`strategy: match` needs at least one rule under `rules`")]
+    MatchWithoutRules,
 }
 
 /// The fixed space every routing key lands in, whatever the weights. Fixed so that changing a
@@ -63,20 +73,39 @@ pub struct Target {
     pub weight: u32,
 }
 
-/// The targets of one prompt in one environment. Weights need not sum to 100.
+/// Attributes the caller passes for segmentation (`plan`, `country`, `tenant`): name and value.
+/// Borrowed and unallocated, like the routing key (invariant 6). Caller data: never logged.
+pub type RouteAttributes<'a> = &'a [(&'a str, &'a str)];
+
+/// One `when:` entry: the attribute must be present and equal one of `values`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Condition {
+    pub attribute: String,
+    pub values: Vec<String>,
+}
+
+impl Condition {
+    fn holds(&self, attributes: RouteAttributes<'_>) -> bool {
+        attributes
+            .iter()
+            .find(|(name, _)| *name == self.attribute)
+            .is_some_and(|(_, value)| self.values.iter().any(|v| v == value))
+    }
+}
+
+/// Targets with their slices of `0..BUCKETS`, and where they start in the deployment's flat
+/// target list.
 #[derive(Debug)]
-pub struct Deployment {
-    /// The `<namespace>/<name>` address. Hashed with the key so that two prompts' canaries
-    /// select independent sets of traces. See D-030.
-    prompt: String,
+struct Weighted {
     targets: Vec<Target>,
     /// Where each target's slice of `0..BUCKETS` ends, parallel to `targets`. Computed once
     /// here so that picking does no division (invariant 6).
     bucket_ends: Vec<u64>,
+    offset: usize,
 }
 
-impl Deployment {
-    pub fn new(prompt: &str, targets: Vec<Target>) -> Result<Self, RouteError> {
+impl Weighted {
+    fn new(targets: Vec<Target>, offset: usize) -> Result<Self, RouteError> {
         let total_weight: u64 = targets.iter().map(|t| u64::from(t.weight)).sum();
         if total_weight == 0 {
             return Err(RouteError::NoWeight);
@@ -97,34 +126,10 @@ impl Deployment {
             slice_start = slice_end;
         }
         Ok(Self {
-            prompt: prompt.to_string(),
             targets,
             bucket_ends,
+            offset,
         })
-    }
-
-    /// The same key always picks the same target; across many keys, picks land on the weights.
-    pub fn pick(&self, key: RoutingKey<'_>) -> &Target {
-        self.pick_indexed(key).1
-    }
-
-    /// [`pick`](Self::pick), with the target's position in declaration order, so a caller
-    /// holding data parallel to the targets reaches it without a search.
-    pub fn pick_indexed(&self, key: RoutingKey<'_>) -> (usize, &Target) {
-        self.target_at(self.bucket(key))
-    }
-
-    /// The targets in declaration order.
-    pub fn targets(&self) -> &[Target] {
-        &self.targets
-    }
-
-    /// Where `key` lands in `0..BUCKETS`. The hashed bytes are the prompt address, a NUL, then
-    /// the key — streamed, never concatenated. That byte layout is contract, like the hash.
-    fn bucket(&self, key: RoutingKey<'_>) -> u64 {
-        // NUL cannot occur in a path, so no prompt/key split can collide with another.
-        let bytes = self.prompt.bytes().chain([0]).chain(key.0.bytes());
-        fnv1a_64(bytes) % BUCKETS
     }
 
     /// The target whose slice of `0..BUCKETS` contains `bucket`. Targets own consecutive
@@ -135,10 +140,143 @@ impl Deployment {
         {
             // `<`, not `<=`: `slice_end` is where the next target's slice starts.
             if bucket < slice_end {
-                return (index, target);
+                return (self.offset + index, target);
             }
         }
         unreachable!("the last slice ends at BUCKETS and bucket is reduced modulo BUCKETS")
+    }
+}
+
+/// A segment: when every condition holds, the deployment routes among these targets instead
+/// of the default ones. See D-048.
+#[derive(Debug)]
+pub struct Rule {
+    conditions: Vec<Condition>,
+    weighted: Weighted,
+}
+
+impl Rule {
+    pub fn conditions(&self) -> &[Condition] {
+        &self.conditions
+    }
+
+    pub fn targets(&self) -> &[Target] {
+        &self.weighted.targets
+    }
+}
+
+/// The targets of one prompt in one environment. Weights need not sum to 100.
+#[derive(Debug)]
+pub struct Deployment {
+    /// The `<namespace>/<name>` address. Hashed with the key so that two prompts' canaries
+    /// select independent sets of traces. See D-030.
+    prompt: String,
+    /// The default targets: every request when there are no rules, the rest when there are.
+    default: Weighted,
+    /// In order; the first whose conditions all hold wins (D-048).
+    rules: Vec<Rule>,
+    experiment: Option<String>,
+}
+
+impl Deployment {
+    pub fn new(prompt: &str, targets: Vec<Target>) -> Result<Self, RouteError> {
+        Ok(Self {
+            prompt: prompt.to_string(),
+            default: Weighted::new(targets, 0)?,
+            rules: Vec::new(),
+            experiment: None,
+        })
+    }
+
+    /// A deployment that segments: each rule's conditions and targets, in order, before the
+    /// default `targets`. Every rule must have conditions and a routable weight.
+    pub fn with_rules(
+        prompt: &str,
+        targets: Vec<Target>,
+        rules: Vec<(Vec<Condition>, Vec<Target>)>,
+    ) -> Result<Self, RouteError> {
+        let mut deployment = Self::new(prompt, targets)?;
+        let mut offset = deployment.default.targets.len();
+        for (index, (conditions, targets)) in rules.into_iter().enumerate() {
+            let rule = index + 1;
+            if conditions.is_empty() || conditions.iter().any(|c| c.values.is_empty()) {
+                return Err(RouteError::EmptyCondition { rule });
+            }
+            let count = targets.len();
+            let weighted = Weighted::new(targets, offset).map_err(|cause| RouteError::InRule {
+                rule,
+                cause: Box::new(cause),
+            })?;
+            offset += count;
+            deployment.rules.push(Rule {
+                conditions,
+                weighted,
+            });
+        }
+        Ok(deployment)
+    }
+
+    /// Names what this deployment measures; it travels as `promptfs.experiment` (D-038).
+    pub fn with_experiment(mut self, experiment: Option<String>) -> Self {
+        self.experiment = experiment;
+        self
+    }
+
+    /// The same key always picks the same target; across many keys, picks land on the weights.
+    /// Without attributes no rule matches, so this is always a default target.
+    pub fn pick(&self, key: RoutingKey<'_>) -> &Target {
+        self.pick_indexed(key).1
+    }
+
+    /// [`pick`](Self::pick), with the target's position in [`all_targets`](Self::all_targets)
+    /// order, so a caller holding data parallel to the targets reaches it without a search.
+    pub fn pick_indexed(&self, key: RoutingKey<'_>) -> (usize, &Target) {
+        self.pick_indexed_for(key, &[])
+    }
+
+    /// The first rule whose conditions all hold picks among its targets; otherwise the default
+    /// targets do. The bucket is the same either way, so a key keeps its slice in every set.
+    pub fn pick_indexed_for(
+        &self,
+        key: RoutingKey<'_>,
+        attributes: RouteAttributes<'_>,
+    ) -> (usize, &Target) {
+        let bucket = self.bucket(key);
+        let weighted = self
+            .rules
+            .iter()
+            .find(|rule| rule.conditions.iter().all(|c| c.holds(attributes)))
+            .map_or(&self.default, |rule| &rule.weighted);
+        weighted.target_at(bucket)
+    }
+
+    /// The default targets in declaration order.
+    pub fn targets(&self) -> &[Target] {
+        &self.default.targets
+    }
+
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    pub fn experiment(&self) -> Option<&str> {
+        self.experiment.as_deref()
+    }
+
+    /// The default targets, then each rule's, in order: the index `pick_indexed_for` returns.
+    pub fn all_targets(&self) -> impl Iterator<Item = &Target> {
+        self.default
+            .targets
+            .iter()
+            .chain(self.rules.iter().flat_map(|r| r.weighted.targets.iter()))
+    }
+
+    /// Where `key` lands in `0..BUCKETS`. The hashed bytes are the prompt address, a NUL, then
+    /// the key — streamed, never concatenated. That byte layout is contract, like the hash.
+    fn bucket(&self, key: RoutingKey<'_>) -> u64 {
+        // NUL cannot occur in a path, so no prompt/key split can collide with another.
+        let bytes = self.prompt.bytes().chain([0]).chain(key.0.bytes());
+        fnv1a_64(bytes) % BUCKETS
     }
 }
 
@@ -239,10 +377,19 @@ mod tests {
     #[test]
     fn slice_boundaries_follow_the_weights() {
         let deployment = deployment(&[(STABLE, 1), (CANARY, 3)]);
-        assert_eq!(deployment.target_at(0).1.git_ref.as_str(), STABLE);
-        assert_eq!(deployment.target_at(2_499).1.git_ref.as_str(), STABLE);
-        assert_eq!(deployment.target_at(2_500).1.git_ref.as_str(), CANARY);
-        assert_eq!(deployment.target_at(BUCKETS - 1).1.git_ref.as_str(), CANARY);
+        assert_eq!(deployment.default.target_at(0).1.git_ref.as_str(), STABLE);
+        assert_eq!(
+            deployment.default.target_at(2_499).1.git_ref.as_str(),
+            STABLE
+        );
+        assert_eq!(
+            deployment.default.target_at(2_500).1.git_ref.as_str(),
+            CANARY
+        );
+        assert_eq!(
+            deployment.default.target_at(BUCKETS - 1).1.git_ref.as_str(),
+            CANARY
+        );
     }
 
     #[test]
@@ -250,7 +397,7 @@ mod tests {
         let deployment = deployment(&[(STABLE, 2), (CANARY, 0), ("heads/main", 2)]);
         let picked: Vec<&str> = [0, 4_999, 5_000, BUCKETS - 1]
             .into_iter()
-            .map(|bucket| deployment.target_at(bucket).1.git_ref.as_str())
+            .map(|bucket| deployment.default.target_at(bucket).1.git_ref.as_str())
             .collect();
         assert_eq!(picked, [STABLE, STABLE, "heads/main", "heads/main"]);
     }
@@ -353,6 +500,121 @@ mod tests {
         assert!(
             (850..=1_150).contains(&canary),
             "canary got {canary} of {KEYS}"
+        );
+    }
+
+    fn plan_is(values: &[&str]) -> Condition {
+        Condition {
+            attribute: "plan".into(),
+            values: values.iter().map(|v| v.to_string()).collect(),
+        }
+    }
+
+    fn segmented() -> Deployment {
+        Deployment::with_rules(
+            CLASSIFIER,
+            vec![target(STABLE, 100)],
+            vec![
+                (
+                    vec![
+                        plan_is(&["pro", "enterprise"]),
+                        Condition {
+                            attribute: "country".into(),
+                            values: vec!["ES".into()],
+                        },
+                    ],
+                    vec![target("heads/pro-es", 100)],
+                ),
+                (vec![plan_is(&["pro"])], vec![target("heads/pro", 100)]),
+            ],
+        )
+        .expect("routable")
+    }
+
+    #[test]
+    fn the_first_rule_whose_conditions_all_hold_picks() {
+        let deployment = segmented();
+        let pick = |attributes: &[(&str, &str)]| {
+            let (index, target) =
+                deployment.pick_indexed_for(RoutingKey::new(TRACE_ID), attributes);
+            (index, target.git_ref.as_str().to_string())
+        };
+        assert_eq!(
+            pick(&[("plan", "enterprise"), ("country", "ES")]),
+            (1, "heads/pro-es".into())
+        );
+        assert_eq!(
+            pick(&[("country", "ES"), ("plan", "pro")]),
+            (1, "heads/pro-es".into())
+        );
+        assert_eq!(
+            pick(&[("plan", "pro"), ("country", "FR")]),
+            (2, "heads/pro".into())
+        );
+        // A missing attribute is no match, not a wildcard.
+        assert_eq!(pick(&[("country", "ES")]), (0, STABLE.into()));
+        assert_eq!(pick(&[]), (0, STABLE.into()));
+        assert_eq!(
+            deployment.pick(RoutingKey::new(TRACE_ID)).git_ref.as_str(),
+            STABLE
+        );
+        let all: Vec<&str> = deployment
+            .all_targets()
+            .map(|t| t.git_ref.as_str())
+            .collect();
+        assert_eq!(all, [STABLE, "heads/pro-es", "heads/pro"]);
+    }
+
+    #[test]
+    fn a_key_keeps_its_slice_inside_a_segment() {
+        // Same weights in the default set and the rule: the key's bucket picks the same position
+        // in both, so moving a customer into a segment does not reshuffle its canary.
+        let deployment = Deployment::with_rules(
+            CLASSIFIER,
+            vec![target(STABLE, 90), target(CANARY, 10)],
+            vec![(
+                vec![plan_is(&["pro"])],
+                vec![
+                    target("heads/pro-stable", 90),
+                    target("heads/pro-canary", 10),
+                ],
+            )],
+        )
+        .unwrap();
+        for i in 0..2_000 {
+            let key = format!("key-{i}");
+            let (default, _) = deployment.pick_indexed_for(RoutingKey::new(&key), &[]);
+            let (segment, _) =
+                deployment.pick_indexed_for(RoutingKey::new(&key), &[("plan", "pro")]);
+            assert_eq!(segment - 2, default, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_rule_needs_a_condition_and_a_weight() {
+        let empty = Deployment::with_rules(
+            CLASSIFIER,
+            vec![target(STABLE, 1)],
+            vec![(vec![], vec![target(CANARY, 1)])],
+        );
+        assert_eq!(empty.unwrap_err(), RouteError::EmptyCondition { rule: 1 });
+        let no_values = Deployment::with_rules(
+            CLASSIFIER,
+            vec![target(STABLE, 1)],
+            vec![(vec![plan_is(&[])], vec![target(CANARY, 1)])],
+        );
+        assert_eq!(
+            no_values.unwrap_err(),
+            RouteError::EmptyCondition { rule: 1 }
+        );
+        let weightless = Deployment::with_rules(
+            CLASSIFIER,
+            vec![target(STABLE, 1)],
+            vec![(vec![plan_is(&["pro"])], vec![target(CANARY, 0)])],
+        );
+        assert_eq!(
+            weightless.unwrap_err().to_string(),
+            "rule 1: deployment has no target with a weight above zero"
         );
     }
 }
