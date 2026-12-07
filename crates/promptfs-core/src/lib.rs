@@ -16,6 +16,7 @@ pub mod bundle;
 pub mod compile;
 pub mod deployments;
 pub mod error;
+pub mod include;
 pub mod knowledge;
 pub mod message;
 pub mod meta;
@@ -30,10 +31,11 @@ pub use bundle::{
     BUNDLE_FORMAT, Bundle, BundlePrompt, BundleRule, BundleTarget, ControlCommit, LoadedBundle,
     Resolved, SourceAt, SourceReader, build_bundle, prompt_path,
 };
-pub use compile::CompiledPrompt;
+pub use compile::{CompiledPrompt, Dependency};
 pub use deployments::{DEPLOYMENTS_PATH, Deployments, DeploymentsError, ResolveError, Ruleset};
 pub use error::PromptError;
-pub use knowledge::{KNOWLEDGE_ROOT, KnowledgeProblem, Tier, concept_path};
+pub use include::{PARTIALS_ROOT, partial_path};
+pub use knowledge::{DependencyProblem, KNOWLEDGE_ROOT, Tier, concept_path};
 pub use message::{Message, Role};
 pub use meta::PromptMeta;
 pub use parse::split_frontmatter;

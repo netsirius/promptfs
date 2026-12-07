@@ -14,10 +14,9 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::compile::CompiledPrompt;
+use crate::compile::{CompiledPrompt, Dependency};
 use crate::deployments::{ResolveError, Ruleset};
 use crate::error::PromptError;
-use crate::knowledge::concept_path;
 use crate::message::Message;
 use crate::meta::PromptMeta;
 use crate::route::{Condition, Deployment, GitRef, RouteAttributes, RoutingKey, Target, fnv1a_64};
@@ -84,6 +83,10 @@ pub struct BundleTarget {
     /// `commit` (D-049). Absent when it names none, so older bundles keep their shape.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub knowledge: BTreeMap<String, String>,
+    /// The partials the source loads, id → template text, read at `commit` (D-050). Absent
+    /// when it loads none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub partials: BTreeMap<String, String>,
 }
 
 /// Why a prompt did not make it into the bundle. Names the file and, where there is one, the
@@ -205,12 +208,16 @@ fn build_targets(
             line: None,
             message: format!("{}: {message}", git_ref.as_str()),
         })?;
-        let mut knowledge = BTreeMap::new();
-        CompiledPrompt::compile_with(path, &at.source, |id| {
+        let (mut knowledge, mut partials) = (BTreeMap::new(), BTreeMap::new());
+        CompiledPrompt::compile_with(path, &at.source, |needed| {
             let text = reader
-                .read_at_commit(&at.commit, &concept_path(id))
+                .read_at_commit(&at.commit, &needed.path())
                 .map_err(|message| format!("{}: {message}", git_ref.as_str()))?;
-            knowledge.insert(id.to_string(), text.clone());
+            let (shipped, id) = match needed {
+                Dependency::Concept(id) => (&mut knowledge, id),
+                Dependency::Partial(id) => (&mut partials, id),
+            };
+            shipped.insert(id.to_string(), text.clone());
             Ok(text)
         })
         .map_err(|error| broken(path, &error))?;
@@ -221,6 +228,7 @@ fn build_targets(
             blob: at.blob,
             source: at.source,
             knowledge,
+            partials,
         });
     }
     Ok(targets)
@@ -262,6 +270,11 @@ fn content_version(bundle: &Bundle) -> String {
                             field("knowledge");
                             field(id);
                             field(concept);
+                        }
+                        for (id, partial) in &target.partials {
+                            field("partial");
+                            field(id);
+                            field(partial);
                         }
                     }
                 };
@@ -469,12 +482,14 @@ fn load_deployed(address: &str, deployed: DeployedPrompt) -> Result<LoadedPrompt
         let mut route = Vec::with_capacity(declared.len());
         for target in declared {
             let git_ref = GitRef::parse(&target.git_ref).map_err(|e| fail(e.to_string()))?;
-            let compiled = CompiledPrompt::compile_with(&path, &target.source, |id| {
-                target
-                    .knowledge
-                    .get(id)
+            let compiled = CompiledPrompt::compile_with(&path, &target.source, |needed| {
+                let shipped = match needed {
+                    Dependency::Concept(id) => target.knowledge.get(id),
+                    Dependency::Partial(id) => target.partials.get(id),
+                };
+                shipped
                     .cloned()
-                    .ok_or_else(|| format!("{} is not in this bundle", concept_path(id)))
+                    .ok_or_else(|| format!("{} is not in this bundle", needed.path()))
             })
             .map_err(|e| broken(&path, &e))?;
             route.push(Target {
@@ -625,6 +640,7 @@ deployments:
         fn read_at_commit(&mut self, commit: &str, path: &str) -> Result<String, String> {
             match (commit, path) {
                 ("ddd", "knowledge/billing/refunds.md") => Ok(REFUNDS_AT_DDD.into()),
+                ("ddd", "partials/support/sign.jinja") => Ok("-- Support".into()),
                 _ => Err(format!("{path} is not at {commit}")),
             }
         }
@@ -941,7 +957,7 @@ deployments:
           - { ref: heads/strict, weight: 1 }
 ";
 
-    const REFUNDS: &str = "---\nname: refunds\n---\nPolicy:\n{{ knowledge(\"billing/refunds\", \"human-reviewed\") }}\n";
+    const REFUNDS: &str = "---\nname: refunds\n---\nPolicy:\n{{ knowledge(\"billing/refunds\", \"human-reviewed\") }}\n{% include \"support/sign\" %}";
     const STRICT: &str = "---\nname: strict\n---\n\n{{ knowledge(\"billing/faq\") }}\n";
 
     fn with_knowledge() -> Bundle {
@@ -976,13 +992,14 @@ deployments:
             prompt.targets[0].knowledge["billing/refunds"],
             REFUNDS_AT_DDD
         );
+        assert_eq!(prompt.targets[0].partials["support/sign"], "-- Support");
         let loaded = LoadedBundle::load(bundle).unwrap();
         let resolved = loaded
             .resolve("support/refunds", RoutingKey::new("k"))
             .unwrap();
         assert_eq!(
             resolved.render(context! {}).unwrap(),
-            "Policy:\nRefunds within 30 days.\n"
+            "Policy:\nRefunds within 30 days.\n-- Support"
         );
     }
 

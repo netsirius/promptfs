@@ -1504,3 +1504,44 @@ honest about what it is testing.
 
 **Would invalidate this:** OKF changing how a concept id or `verified` is defined before 1.0. The
 scan and the tier rule are the two places to follow it.
+
+---
+
+## D-050 · Shared partials: `partials/<id>.jinja`, loaded by literal, read at the prompt's commit
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-049, D-035, managed-repo contract
+
+Prompts in a repository repeat the same tone, the same safety paragraph, the same signature.
+Jinja already has the statements for sharing them. This decision says where the shared files
+live and how they travel.
+
+- **Statements.** `include`, `import`, `from … import` and `extends` all load a partial by id. The id
+  is a string literal. A partial named by an expression or a list is a compile error with its line,
+  for the same reason as `knowledge()` (D-049): the builder has to know the files before rendering.
+- **Files.** `partials/<id>.jinja`, plain Jinja with no frontmatter. Not `.md`: an OKF consumer
+  reading the repository would take a Markdown file with no `type` for a broken concept (D-040).
+  Not under `prompts/`: `check` compiles every `*.prompt.md` there as a prompt, and a partial is
+  not one.
+- **Which commit.** The prompt's own commit, like concepts, and from the same working tree for
+  `check`, `render`, `eval` and `diff`. Editing a partial changes production only through a new
+  prompt ref, so a canary of the prompt is a canary of its partials.
+- **What a partial may do.** Anything a body may: load other partials (followed transitively, each
+  read once), call `role()` and `history()` (D-035), and call `knowledge()`. A partial that does
+  not compile is reported in its own file and line.
+- **The bundle.** Each target gains `partials`, id → text, only when it loads any, under the same
+  additive rule as `knowledge`.
+
+**Rejected:**
+- *Partials under `prompts/_shared/`.* They would be checked as prompts, or need an exception to the
+  glob that every tool would have to copy.
+- *Reading partials at the control ref.* One edit would reach every deployed prompt at once, outside
+  any canary. This is the same argument as for concepts.
+- *Dynamic includes.* `include` of a variable cannot be bundled without shipping the whole directory.
+  When a prompt needs a choice, it writes `{% if %}` around literal includes.
+
+**Why:** the handlebars importer refuses partials (D-046), and the other prompt managers people
+migrate from all have them. Reusing minijinja's own statements adds no syntax to learn.
+
+**Would invalidate this:** a need to share partials across repositories. That is D-024's limit too,
+and it would be solved for both at once.
+

@@ -160,6 +160,8 @@ my-prompt-repository/
 │       └── email_writer.prompt.md
 ├── knowledge/                 # OKF concepts, inserted with knowledge() (D-049)
 │   └── billing/refunds.md
+├── partials/                  # shared Jinja fragments and macros (D-050)
+│   └── support/tone.jinja
 └── config.yaml                # Global provider options (OpenAI, Anthropic)
 ```
 
@@ -225,6 +227,12 @@ Answer within this policy:
 {{ role("user") }}
 {{ question }}
 ```
+
+**Partials (D-050).** `{% include "support/tone" %}`, `{% import "support/macros" as m %}`,
+`{% from "support/macros" import sign %}` and `{% extends "support/base" %}` load
+`partials/<id>.jinja`, a plain Jinja file with no frontmatter. Like concepts, partials are read at
+the prompt's own commit, named by string literals, and may load other partials or call `role()`
+and `knowledge()`. A missing partial fails `check` with the line of the statement that loads it.
 
 ### Routing format — `.promptfs/deployments.yaml`
 
@@ -373,7 +381,8 @@ The request carries a bearer token scoped to that environment (D-026), and an en
       "targets": [
         { "ref": "tags/v1.2.0", "weight": 90, "commit": "…", "blob": "…", "source": "---\nname:…" },
         { "ref": "heads/exp",   "weight": 10, "commit": "…", "blob": "…", "source": "---\nname:…",
-          "knowledge": { "billing/refunds": "---\ntype: policy\n…" } }  // only when used (D-049)
+          "knowledge": { "billing/refunds": "---\ntype: policy\n…" },   // only when used (D-049)
+          "partials": { "support/tone": "Be brief…" } }                    // only when used (D-050)
       ]
     },
     "support/broken": {
@@ -385,7 +394,7 @@ The request carries a bearer token scoped to that environment (D-026), and an en
 ```
 
 **Built and loaded by the core.** `promptfs_core::build_bundle` turns a ruleset into this
-document, given a `SourceReader` that reads one file at one ref, and a concept at a target's commit; the server and `promptfs bundle`
+document, given a `SourceReader` that reads one file at one ref, and a concept or partial at a target's commit; the server and `promptfs bundle`
 supply the Git reads and nothing else, so they cannot build different bundles (D-037).
 `LoadedBundle::load` is the SDK's half: it compiles every target once and resolves a prompt
 and a routing key to the compiled target plus its identity, with the `promptfs.*` telemetry

@@ -138,7 +138,8 @@ def test_routing_attributes_select_a_segment_and_the_experiment_travels():
 def test_a_target_renders_the_knowledge_it_ships_with():
     data = json.loads(make_client_bundle())
     target = data["prompts"]["support/classifier"]["targets"][0]
-    target["source"] = '---\nname: classifier\n---\nPolicy: {{ knowledge("billing/refunds") }}'
+    target["source"] = '---\nname: classifier\n---\nPolicy: {{ knowledge("billing/refunds") }}{% include "sign" %}'
     target["knowledge"] = {"billing/refunds": "---\ntype: policy\n---\n30 days.\n"}
+    target["partials"] = {"sign": " -- Support"}
     client = Client(bundle=json.dumps(data).encode())
-    assert client.render("support/classifier", routing_key="k").body == "Policy: 30 days."
+    assert client.render("support/classifier", routing_key="k").body == "Policy: 30 days. -- Support"

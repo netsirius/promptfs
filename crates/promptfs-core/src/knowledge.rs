@@ -69,10 +69,10 @@ pub struct KnowledgeRef {
     pub line: usize,
 }
 
-/// Why a `knowledge()` call cannot be served. Names the concept and its file, never a render
+/// Why a `knowledge()` call or an include cannot be served. Names the file, never a render
 /// variable: nothing here has seen one.
 #[derive(Debug, Error, PartialEq, Eq)]
-pub enum KnowledgeProblem {
+pub enum DependencyProblem {
     #[error(
         "knowledge() takes the concept id as a string literal, optionally followed by a trust tier, such as knowledge(\"billing/refunds\", \"human-reviewed\")"
     )]
@@ -81,6 +81,14 @@ pub enum KnowledgeProblem {
         "not a concept id: use its path under knowledge/ without `.md`, such as billing/refunds"
     )]
     BadId,
+    #[error(
+        "include, import, from and extends take the partial id as a string literal, such as {{% include \"support/tone\" %}}"
+    )]
+    IncludeNotLiteral,
+    #[error(
+        "not a partial id: use its path under partials/ without `.jinja`, such as support/tone"
+    )]
+    BadPartialId,
     #[error("unknown trust tier `{0}`: use unverified, machine-confirmed or human-reviewed")]
     UnknownTier(String),
     #[error("{0}")]
@@ -106,8 +114,8 @@ pub struct Concept {
 
 /// Parses an OKF concept file. Requires what OKF requires — frontmatter with a non-empty
 /// `type` — and reads `verified` for the tier. Unknown keys are ignored, as OKF asks.
-pub fn parse_concept(path: &str, source: &str) -> Result<Concept, KnowledgeProblem> {
-    let not_a_concept = |reason: String| KnowledgeProblem::NotAConcept {
+pub fn parse_concept(path: &str, source: &str) -> Result<Concept, DependencyProblem> {
+    let not_a_concept = |reason: String| DependencyProblem::NotAConcept {
         path: path.to_string(),
         reason,
     };
@@ -156,8 +164,30 @@ fn actor(entry: &Yaml) -> Option<&str> {
 /// prose that says "knowledge (" is never a call. A call whose arguments are not string
 /// literals is an error rather than a miss: a concept the builder cannot see would ship as a
 /// hole.
-pub fn scan(body: &str) -> Result<Vec<KnowledgeRef>, (usize, KnowledgeProblem)> {
+pub fn scan(body: &str) -> Result<Vec<KnowledgeRef>, (usize, DependencyProblem)> {
     let mut refs = Vec::new();
+    for_each_tag(body, |_, inner, inner_start| {
+        calls_in(inner, |offset, call| {
+            let line = line_of(body, inner_start + offset);
+            match call {
+                Ok((id, tier)) => {
+                    refs.push(KnowledgeRef { id, tier, line });
+                    Ok(())
+                }
+                Err(problem) => Err((line, problem)),
+            }
+        })
+    })?;
+    Ok(refs)
+}
+
+/// Calls `found(is_statement, inner, inner_start)` for each `{{ … }}` and `{% … %}` tag of a
+/// Jinja body, skipping comments and `{% raw %}` blocks. An unterminated tag ends the walk: the
+/// template compiler reports it with its own line.
+pub(crate) fn for_each_tag<E>(
+    body: &str,
+    mut found: impl FnMut(bool, &str, usize) -> Result<(), E>,
+) -> Result<(), E> {
     let mut at = 0;
     while let Some(open) = find_tag(body, at) {
         let kind = &body[open..open + 2];
@@ -168,7 +198,6 @@ pub fn scan(body: &str) -> Result<Vec<KnowledgeRef>, (usize, KnowledgeProblem)> 
         };
         let inner_start = open + 2;
         let Some(close) = body[inner_start..].find(close_tag).map(|i| inner_start + i) else {
-            // Unterminated: the template compiler reports it with its own line.
             break;
         };
         let inner = &body[inner_start..close];
@@ -183,18 +212,9 @@ pub fn scan(body: &str) -> Result<Vec<KnowledgeRef>, (usize, KnowledgeProblem)> 
             }
             continue;
         }
-        calls_in(inner, |offset, call| {
-            let line = line_of(body, inner_start + offset);
-            match call {
-                Ok((id, tier)) => {
-                    refs.push(KnowledgeRef { id, tier, line });
-                    Ok(())
-                }
-                Err(problem) => Err((line, problem)),
-            }
-        })?;
+        found(kind == "{%", inner, inner_start)?;
     }
-    Ok(refs)
+    Ok(())
 }
 
 /// Checks a concept id: a relative path of plain segments, without the `.md`, and not one of
@@ -236,11 +256,11 @@ fn find_endraw(body: &str, from: usize) -> Option<usize> {
     None
 }
 
-fn line_of(body: &str, offset: usize) -> usize {
+pub(crate) fn line_of(body: &str, offset: usize) -> usize {
     body[..offset].matches('\n').count() + 1
 }
 
-type Call = Result<(String, Option<Tier>), KnowledgeProblem>;
+type Call = Result<(String, Option<Tier>), DependencyProblem>;
 
 /// Finds each `knowledge(` in one tag's text and parses its arguments.
 fn calls_in<E>(inner: &str, mut found: impl FnMut(usize, Call) -> Result<(), E>) -> Result<(), E> {
@@ -262,28 +282,28 @@ fn calls_in<E>(inner: &str, mut found: impl FnMut(usize, Call) -> Result<(), E>)
 
 /// `"id")` or `"id", "tier")`, whitespace allowed between the tokens.
 fn parse_args(text: &str) -> Call {
-    let (id, rest) = literal(text.trim_start()).ok_or(KnowledgeProblem::NotLiteral)?;
+    let (id, rest) = literal(text.trim_start()).ok_or(DependencyProblem::NotLiteral)?;
     let rest = rest.trim_start();
     let (tier, rest) = match rest.strip_prefix(',') {
         Some(after) => {
-            let (tier, rest) = literal(after.trim_start()).ok_or(KnowledgeProblem::NotLiteral)?;
-            let tier =
-                Tier::parse(tier).ok_or_else(|| KnowledgeProblem::UnknownTier(tier.to_string()))?;
+            let (tier, rest) = literal(after.trim_start()).ok_or(DependencyProblem::NotLiteral)?;
+            let tier = Tier::parse(tier)
+                .ok_or_else(|| DependencyProblem::UnknownTier(tier.to_string()))?;
             (Some(tier), rest.trim_start())
         }
         None => (None, rest),
     };
     if !rest.starts_with(')') {
-        return Err(KnowledgeProblem::NotLiteral);
+        return Err(DependencyProblem::NotLiteral);
     }
     if !is_concept_id(id) {
-        return Err(KnowledgeProblem::BadId);
+        return Err(DependencyProblem::BadId);
     }
     Ok((id.to_string(), tier))
 }
 
 /// A quoted string without escapes, and the text after its closing quote.
-fn literal(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn literal(text: &str) -> Option<(&str, &str)> {
     let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
     let rest = &text[1..];
     let end = rest.find(quote)?;
@@ -330,9 +350,9 @@ mod tests {
     #[test]
     fn a_dynamic_argument_is_refused_with_its_line() {
         let err = scan("a\n{{ knowledge(topic) }}").expect_err("not a literal");
-        assert_eq!(err, (2, KnowledgeProblem::NotLiteral));
+        assert_eq!(err, (2, DependencyProblem::NotLiteral));
         let err = scan("{{ knowledge(\"a\" ~ b) }}").expect_err("concatenated");
-        assert_eq!(err.1, KnowledgeProblem::NotLiteral);
+        assert_eq!(err.1, DependencyProblem::NotLiteral);
     }
 
     #[test]
@@ -350,7 +370,7 @@ mod tests {
         }
         assert!(is_concept_id("billing/refunds-v2"));
         let err = scan("{{ knowledge(\"faq\", \"trusted\") }}").expect_err("unknown tier");
-        assert_eq!(err.1, KnowledgeProblem::UnknownTier("trusted".into()));
+        assert_eq!(err.1, DependencyProblem::UnknownTier("trusted".into()));
     }
 
     #[test]
@@ -372,7 +392,7 @@ mod tests {
         let untyped = "---\ntitle: x\n---\nB\n";
         assert!(matches!(
             parse_concept(path, untyped),
-            Err(KnowledgeProblem::NotAConcept { .. })
+            Err(DependencyProblem::NotAConcept { .. })
         ));
         assert!(parse_concept(path, "no frontmatter").is_err());
     }

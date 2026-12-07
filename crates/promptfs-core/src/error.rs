@@ -9,7 +9,7 @@
 
 use thiserror::Error;
 
-use crate::knowledge::KnowledgeProblem;
+use crate::knowledge::DependencyProblem;
 
 /// A prompt file that does not have the shape of a prompt file. Carries no path: the parser
 /// never sees one, and the caller that read the bytes wraps this into `InvalidFormat`.
@@ -89,7 +89,18 @@ pub enum PromptError {
         concept: Option<String>,
         /// Counted in the file.
         line: Option<usize>,
-        problem: KnowledgeProblem,
+        problem: Box<DependencyProblem>,
+    },
+    /// A statement loading a partial that cannot be served: not literal, or a partial that
+    /// cannot be read. See D-050.
+    #[error("prompt file {prompt_path}: partial {}{}: {problem}", partial.as_deref().unwrap_or("?"), at_line(*.line))]
+    Include {
+        prompt_path: String,
+        /// The partial id, when the statement names one: a repository path.
+        partial: Option<String>,
+        /// Counted in the file.
+        line: Option<usize>,
+        problem: Box<DependencyProblem>,
     },
 }
 
@@ -99,7 +110,8 @@ impl PromptError {
         match self {
             Self::InvalidFrontmatter { line, .. }
             | Self::InvalidTemplate { line, .. }
-            | Self::Knowledge { line, .. } => *line,
+            | Self::Knowledge { line, .. }
+            | Self::Include { line, .. } => *line,
             _ => None,
         }
     }
@@ -188,11 +200,17 @@ mod tests {
                 prompt_path: PROMPT_PATH.to_string(),
                 concept: Some("billing/refunds".to_string()),
                 line: Some(4),
-                problem: KnowledgeProblem::BelowTier {
+                problem: Box::new(DependencyProblem::BelowTier {
                     path: "knowledge/billing/refunds.md".to_string(),
                     required: "human-reviewed",
                     found: "unverified",
-                },
+                }),
+            },
+            PromptError::Include {
+                prompt_path: PROMPT_PATH.to_string(),
+                partial: Some("support/tone".to_string()),
+                line: Some(2),
+                problem: Box::new(DependencyProblem::IncludeNotLiteral),
             },
         ]
     }
