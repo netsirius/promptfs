@@ -992,3 +992,41 @@ configure is what makes invariant 4's attribution reach the customer's backend i
 **Would invalidate this:** a profile showing the JSON crossing matters next to a model call. Then the
 module takes a dict; the Python API does not change.
 
+---
+
+## D-040 · Living beside the Open Knowledge Format: shared conventions now, `knowledge()` later
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** managed-repo contract, D-021, D-008
+
+OKF (Open Knowledge Format, v0.3) describes knowledge for agents as Markdown files with YAML
+frontmatter, the same shape as a prompt file. Three parts, each in the version where it belongs:
+
+1. **Shared conventions — v0.1, before the first wheel.**
+   - `superseded_by: <namespace>/<name>` in a prompt's frontmatter marks it as replaced, with OKF's
+     meaning. It is informational: routing still follows `deployments.yaml`. `check` fails when the
+     successor has no prompt file and warns while a superseded prompt is still deployed.
+   - Keys of the form `x-<producer>-<name>` are reserved for producers. PromptFS never defines one,
+     already accepts them (D-021), and any tool of ours that rewrites a frontmatter — Studio — keeps
+     them as written.
+2. **Coexistence — v0.1, no code.** A prompt file has no `type` key, so an OKF consumer reading the same
+   repository skips it, and PromptFS reads only `*.prompt.md` under `prompts/`, so OKF files never
+   reach the compiler. Prompt files must not gain a `type` key: it would make OKF consumers ingest
+   templates as knowledge.
+3. **`{{ knowledge("path/concept") }}` — v0.4.** A template function that inserts an OKF concept's body,
+   read from the same commit as the prompt and shipped in the bundle, optionally restricted to a trust
+   tier (`human-reviewed`). Additive to the bundle format, so it does not need to exist before the first
+   wheel.
+
+**Rejected:** declaring prompts as an OKF type now — OKF is pre-1.0 and its minor versions may still
+break, and our contract freezes at the first wheel (D-008). Shipping `knowledge()` in v0.1 — it adds a
+second kind of file to the bundle before the first one is stable, and nothing in the contract has to
+change to add it later. Our own deprecation key (`deprecated: true`) — a second spelling of what OKF
+already names.
+
+**Why:** prompts and knowledge will live in the same repositories, and agent tooling increasingly reads
+OKF. Sharing its two cheap conventions now costs nothing and avoids a rename later; the integration
+that injects knowledge into prompts is where the value is, and it is additive.
+
+**Would invalidate this:** OKF changing the meaning of `superseded_by` or the `x-` rule before 1.0. Then
+ours keeps its meaning, documented as diverging.
+

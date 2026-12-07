@@ -86,6 +86,11 @@ impl Deployments {
         Ok(Self { environments })
     }
 
+    /// Every environment the file names, in name order.
+    pub fn rulesets(&self) -> impl Iterator<Item = &Ruleset> {
+        self.environments.values()
+    }
+
     pub fn ruleset(&self, environment: &str) -> Result<&Ruleset, ResolveError> {
         self.environments
             .get(environment)

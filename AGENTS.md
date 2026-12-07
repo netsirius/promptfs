@@ -176,7 +176,9 @@ Prompt file: YAML frontmatter (`name`, `description`, `model`, `temperature`, `c
 `inputs` — a list of names or a map of name to `type`/`description`/`optional`/`default`, D-033)
 delimited by `---`, then a Jinja2 body. The body may split itself into chat messages with
 `{{ role("system"|"user"|"assistant") }}` and insert earlier turns with `{{ history(list) }}`
-(D-035); a body with neither is one user message.
+(D-035); a body with neither is one user message. `superseded_by: <namespace>/<name>` marks a
+replaced prompt; `x-<producer>-<name>` keys are reserved for producers and kept as written; a prompt
+file never has a `type` key, so OKF consumers skip it (D-040).
 
 Deployment file: `deployments.<namespace>/<name>.environments.<env>` with `strategy` and
 weighted `targets`, each target a Git ref (`tags/v1.2.0`, `heads/main`). It is read at the
