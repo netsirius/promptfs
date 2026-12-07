@@ -959,3 +959,37 @@ anything (D-001) or proxying model calls (D-012). Once a customer builds an aler
 **Would invalidate this:** OpenTelemetry standardising prompt attributes. Then both are emitted for a
 major version and ours are deprecated, never silently dropped.
 
+---
+
+## D-039 · The Python SDK is a thin pyo3 module plus plain Python
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-004, D-010, D-011, D-038, invariants 2, 4 and 8
+
+`crates/promptfs-py` builds `promptfs._core`: a `Bundle` that parses bundle JSON, loads it through
+`LoadedBundle` and renders with the GIL released. Everything else is Python in `sdks/python`: the
+`Client` (reads the bundle once at construction, swaps a newer one in with `load`/`reload`, never an
+older one), the routing key (explicit, then the OpenTelemetry trace id, then a context variable, then
+a random key with one warning), and telemetry. Variables cross into Rust as JSON.
+
+Telemetry uses the OpenTelemetry *API* only, imported if present, and never configures an exporter.
+With a recording span it sets the `promptfs.*` attributes (D-038), adds a `promptfs.exposure` event,
+and `Client.feedback` adds a GenAI `gen_ai.evaluation.result` event. `PROMPTFS_TELEMETRY=off` and
+`PROMPTFS_EXPOSURE_EVENTS=off` switch them off; `span_attributes=` and `on_render` extend them.
+Telemetry and listeners swallow their own errors: neither can fail a render.
+
+The wheel targets abi3 from CPython 3.10: the oldest version the CI runners still install, so the
+oldest we can test. A floor we do not test is a promise we cannot keep.
+
+**Rejected:** the client in Rust — the routing key and telemetry need the interpreter's own
+`contextvars` and `opentelemetry`, which Rust would reach only through Python calls anyway. A hard
+dependency on `opentelemetry-api` — the SDK must install into applications that do not use it.
+Converting dicts to Rust values directly (`pythonize`) — a dependency to save microseconds nobody has
+measured; marked `ponytail:` where the JSON crossing happens.
+
+**Why:** the boundary keeps invariant 8 structural — Python never renders — while the parts that are
+about Python stay idiomatic and testable with pytest. Telemetry on by default with nothing to
+configure is what makes invariant 4's attribution reach the customer's backend in practice.
+
+**Would invalidate this:** a profile showing the JSON crossing matters next to a model call. Then the
+module takes a dict; the Python API does not change.
+

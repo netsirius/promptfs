@@ -127,7 +127,7 @@ a dependency added to their application. It is synchronous, does no I/O and need
 | Component | Choice | Rationale |
 |---|---|---|
 | Bindings | `pyo3` + `maturin` | The standard path for shipping a Rust core as a Python extension — the same one `pydantic-core`, `ruff`, `polars` and `tokenizers` take. |
-| ABI | `abi3` | One wheel per platform covers Python 3.8+, cutting release artifacts from ~25 to ~5. |
+| ABI | `abi3` | One wheel per platform covers Python 3.10+ (the oldest CPython the CI runners still install, so the oldest we test), cutting release artifacts from ~25 to ~5. |
 | Wheel CI | `cibuildwheel` | manylinux x86_64 · manylinux aarch64 · macOS arm64 · macOS x86_64 · Windows x86_64. |
 
 ### 3.4 Frontend (PromptFS Studio)
