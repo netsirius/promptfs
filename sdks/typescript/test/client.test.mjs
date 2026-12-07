@@ -313,13 +313,14 @@ describe("segments", () => {
 });
 
 describe("knowledge", () => {
-  test("a target renders the OKF concepts it ships with", () => {
+  test("a target renders the OKF concepts and partials it ships with", () => {
     const data = JSON.parse(bundle());
     const target = data.prompts["support/classifier"].targets[0];
-    target.source = '---\nname: classifier\n---\nPolicy: {{ knowledge("billing/refunds") }}';
+    target.source = '---\nname: classifier\n---\nPolicy: {{ knowledge("billing/refunds") }}{% include "sign" %}';
     target.knowledge = { "billing/refunds": "---\ntype: policy\n---\n30 days.\n" };
+    target.partials = { sign: " -- Support" };
     data.prompts["support/classifier"].targets = [target];
     const c = new Client(JSON.stringify(data));
-    assert.equal(c.render("support/classifier", {}, { routingKey: "k" }).body, "Policy: 30 days.");
+    assert.equal(c.render("support/classifier", {}, { routingKey: "k" }).body, "Policy: 30 days. -- Support");
   });
 });

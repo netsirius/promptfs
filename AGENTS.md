@@ -182,6 +182,7 @@ it breaks every existing user.
 ├── prompts/<namespace>/<name>.prompt.md
 ├── prompts/<namespace>/<name>.eval.yaml
 ├── knowledge/<path>/<concept>.md
+├── partials/<path>/<name>.jinja
 └── config.yaml
 ```
 
@@ -194,6 +195,8 @@ replaced prompt; `x-<producer>-<name>` keys are reserved for producers and kept 
 file never has a `type` key, so OKF consumers skip it (D-040). `{{ knowledge("<id>"[, "<tier>"]) }}`
 inserts the body of the OKF concept `knowledge/<id>.md` read at the prompt's commit, and fails
 when it is missing or verified below the tier asked (D-049).
+`{% include|import|from|extends "<id>" %}` loads the shared partial `partials/<id>.jinja`, also read
+at the prompt's commit and named by a literal (D-050).
 
 Eval file: promptfoo's test-case shape — `tests[]` of `description`, `vars`, `assert[]`,
 `threshold`, plus `defaultTest` — against the sibling prompt. Optional `provider` and `grader`

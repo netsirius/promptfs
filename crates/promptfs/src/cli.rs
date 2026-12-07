@@ -11,9 +11,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use promptfs_core::{
-    CompiledPrompt, DEPLOYMENTS_PATH, Deployments, GitRef, PromptError, concept_path,
-};
+use promptfs_core::{CompiledPrompt, DEPLOYMENTS_PATH, Deployments, GitRef, PromptError};
 
 use crate::rollout::git::GitStore;
 use crate::rollout::github::{GitHub, PullRequestDraft, PullRequestError, PullRequests};
@@ -293,16 +291,16 @@ pub(crate) fn repo_path(root: &Path, file: &Path) -> String {
         .join("/")
 }
 
-/// Compiles a prompt from a working tree, reading the concepts its `knowledge()` calls name
-/// from the same tree, under `root` (D-049).
+/// Compiles a prompt from a working tree, reading the concepts (D-049) and partials (D-050) it
+/// names from the same tree, under `root`.
 pub(crate) fn compile_in(
     root: &Path,
     path: &str,
     source: &str,
 ) -> Result<CompiledPrompt, PromptError> {
-    CompiledPrompt::compile_with(path, source, |id| {
-        let concept = concept_path(id);
-        read_utf8(&root.join(&concept)).map_err(|cause| format!("{concept}: {cause}"))
+    CompiledPrompt::compile_with(path, source, |needed| {
+        let file = needed.path();
+        read_utf8(&root.join(&file)).map_err(|cause| format!("{file}: {cause}"))
     })
 }
 
@@ -637,6 +635,24 @@ Be brief.
         );
         assert_eq!(code, OK, "{err}");
         assert_eq!(out, "Policy: 30 days.\n");
+    }
+
+    #[test]
+    fn check_and_render_read_partials_from_the_same_tree() {
+        let repo = Repo::new();
+        repo.write(
+            "prompts/support/greet.prompt.md",
+            "---\nname: greet\n---\nHi.\n{% include \"support/sign\" %}",
+        )
+        .write("partials/support/sign.jinja", "-- Support");
+        let (code, _, err) = cli(&["check", &repo.path("")], "");
+        assert_eq!(code, OK, "{err}");
+        let (code, out, err) = cli(
+            &["render", &repo.path("prompts/support/greet.prompt.md")],
+            "",
+        );
+        assert_eq!(code, OK, "{err}");
+        assert_eq!(out, "Hi.\n-- Support");
     }
 
     #[test]

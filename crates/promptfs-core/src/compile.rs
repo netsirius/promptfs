@@ -11,7 +11,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 use crate::error::PromptError;
-use crate::knowledge::{self, Concept, KnowledgeProblem, KnowledgeRef, concept_path};
+use crate::include::{self, IncludeRef, partial_path};
+use crate::knowledge::{self, Concept, DependencyProblem, KnowledgeRef, concept_path};
 use crate::message::{self, Message, Role};
 use crate::meta::{InputKind, PromptMeta};
 use crate::parse::split_frontmatter;
@@ -53,25 +54,21 @@ impl CompiledPrompt {
     /// `source` is `&str`, not bytes: a file that is not UTF-8 is the caller's error to
     /// report, with the path still in hand.
     pub fn compile(prompt_path: &str, source: &str) -> Result<Self, PromptError> {
-        Self::compile_with(prompt_path, source, |id| {
+        Self::compile_with(prompt_path, source, |needed| {
             Err(format!(
-                "{} cannot be read here: this caller reads no knowledge",
-                concept_path(id)
+                "{} cannot be read here: this caller reads no other file",
+                needed.path()
             ))
         })
     }
 
-    /// [`compile`](Self::compile), with `read_concept(id)` returning the source of the OKF
-    /// concept `knowledge/<id>.md` — read at the prompt's own commit, or from the same working
-    /// tree — or saying in one line why it cannot. Called once per concept the body names, and
-    /// never for a body without `knowledge()`. See D-049.
-    pub fn compile_with<F>(
-        prompt_path: &str,
-        source: &str,
-        read_concept: F,
-    ) -> Result<Self, PromptError>
+    /// [`compile`](Self::compile), with `read(needed)` returning the text of an OKF concept
+    /// (D-049) or a partial (D-050) the body names — read at the prompt's own commit, or from
+    /// the same working tree — or saying in one line why it cannot. Called once per file, and
+    /// never for a body that names none.
+    pub fn compile_with<F>(prompt_path: &str, source: &str, read: F) -> Result<Self, PromptError>
     where
-        F: FnMut(&str) -> Result<String, String>,
+        F: FnMut(Dependency<'_>) -> Result<String, String>,
     {
         let (frontmatter, body) =
             split_frontmatter(source).map_err(|cause| PromptError::InvalidFormat {
@@ -104,7 +101,18 @@ impl CompiledPrompt {
                 cause,
             })?;
 
-        let concepts = load_concepts(prompt_path, source, body, read_concept)?;
+        let Loaded { concepts, partials } = load_dependencies(prompt_path, source, body, read)?;
+        let mut uses_roles = message::may_use_roles(body);
+        for (id, text) in partials {
+            uses_roles |= message::may_use_roles(&text);
+            let path = partial_path(&id);
+            env.add_template_owned(id, text)
+                .map_err(|cause| PromptError::InvalidTemplate {
+                    prompt_path: path,
+                    line: cause.line(),
+                    cause,
+                })?;
+        }
         if !concepts.is_empty() {
             // Converted once: a `Value` string clones as a reference count (invariant 6).
             let concepts: BTreeMap<String, Value> = concepts
@@ -134,7 +142,7 @@ impl CompiledPrompt {
             prompt_path: prompt_path.to_string(),
             meta,
             input_defaults,
-            uses_roles: message::may_use_roles(body),
+            uses_roles,
             env,
         })
     }
@@ -284,44 +292,104 @@ fn frontmatter_line_in_file(line_in_frontmatter: usize) -> usize {
 ///
 /// The body is the tail of `source` (`split_frontmatter` guarantees it), so the lines before
 /// it are counted once here, at compile time, and never on the render path.
-/// Every concept the body names, read and checked against the tier its call asks for.
-fn load_concepts<F>(
+/// A file a prompt names besides itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dependency<'a> {
+    /// An OKF concept, by id: `knowledge/<id>.md` (D-049).
+    Concept(&'a str),
+    /// A partial, by id: `partials/<id>.jinja` (D-050).
+    Partial(&'a str),
+}
+
+impl Dependency<'_> {
+    pub fn path(&self) -> String {
+        match self {
+            Self::Concept(id) => concept_path(id),
+            Self::Partial(id) => partial_path(id),
+        }
+    }
+}
+
+struct Loaded {
+    /// Concept id → the body `knowledge()` inserts.
+    concepts: BTreeMap<String, String>,
+    /// Partial id → its template text.
+    partials: BTreeMap<String, String>,
+}
+
+/// Every concept and partial the body names, following partials into the partials they name.
+/// A problem is reported in the file where the call is: the prompt, or the partial.
+fn load_dependencies<F>(
     prompt_path: &str,
     source: &str,
     body: &str,
-    mut read_concept: F,
-) -> Result<BTreeMap<String, String>, PromptError>
+    mut read: F,
+) -> Result<Loaded, PromptError>
 where
-    F: FnMut(&str) -> Result<String, String>,
+    F: FnMut(Dependency<'_>) -> Result<String, String>,
 {
-    let failed = |concept: Option<&str>, line: usize, problem| PromptError::Knowledge {
-        prompt_path: prompt_path.to_string(),
-        concept: concept.map(str::to_string),
-        line: Some(body_line_in_file(source, body, line)),
-        problem,
-    };
-    let refs = knowledge::scan(body).map_err(|(line, problem)| failed(None, line, problem))?;
-    let mut loaded: BTreeMap<String, Concept> = BTreeMap::new();
-    for KnowledgeRef { id, tier, line } in refs {
-        if !loaded.contains_key(&id) {
-            let path = concept_path(&id);
-            let concept = read_concept(&id)
-                .map_err(KnowledgeProblem::Unreadable)
-                .and_then(|text| knowledge::parse_concept(&path, &text))
-                .map_err(|problem| failed(Some(&id), line, problem))?;
-            loaded.insert(id.clone(), concept);
+    let mut concepts: BTreeMap<String, Concept> = BTreeMap::new();
+    let mut partials: BTreeMap<String, String> = BTreeMap::new();
+    // (file the text came from, line offset of the text in that file, the text)
+    let mut pending: Vec<(String, usize, String)> = vec![(
+        prompt_path.to_string(),
+        body_line_in_file(source, body, 1) - 1,
+        body.to_string(),
+    )];
+    while let Some((file, offset, text)) = pending.pop() {
+        let knowledge_failed = |concept: Option<&str>, line: usize, problem: DependencyProblem| {
+            PromptError::Knowledge {
+                prompt_path: file.clone(),
+                concept: concept.map(str::to_string),
+                line: Some(offset + line),
+                problem: Box::new(problem),
+            }
+        };
+        let refs = knowledge::scan(&text)
+            .map_err(|(line, problem)| knowledge_failed(None, line, problem))?;
+        for KnowledgeRef { id, tier, line } in refs {
+            if !concepts.contains_key(&id) {
+                let path = concept_path(&id);
+                let concept = read(Dependency::Concept(&id))
+                    .map_err(DependencyProblem::Unreadable)
+                    .and_then(|text| knowledge::parse_concept(&path, &text))
+                    .map_err(|problem| knowledge_failed(Some(&id), line, problem))?;
+                concepts.insert(id.clone(), concept);
+            }
+            let found = concepts[&id].tier;
+            if let Some(required) = tier.filter(|&required| found < required) {
+                let problem = DependencyProblem::BelowTier {
+                    path: concept_path(&id),
+                    required: required.as_str(),
+                    found: found.as_str(),
+                };
+                return Err(knowledge_failed(Some(&id), line, problem));
+            }
         }
-        let found = loaded[&id].tier;
-        if let Some(required) = tier.filter(|&required| found < required) {
-            let problem = KnowledgeProblem::BelowTier {
-                path: concept_path(&id),
-                required: required.as_str(),
-                found: found.as_str(),
-            };
-            return Err(failed(Some(&id), line, problem));
+
+        let include_failed = |partial: Option<&str>, line: usize, problem| PromptError::Include {
+            prompt_path: file.clone(),
+            partial: partial.map(str::to_string),
+            line: Some(offset + line),
+            problem: Box::new(problem),
+        };
+        let includes =
+            include::scan(&text).map_err(|(line, problem)| include_failed(None, line, problem))?;
+        for IncludeRef { id, line } in includes {
+            if partials.contains_key(&id) {
+                continue;
+            }
+            let partial = read(Dependency::Partial(&id)).map_err(|cause| {
+                include_failed(Some(&id), line, DependencyProblem::Unreadable(cause))
+            })?;
+            partials.insert(id.clone(), partial.clone());
+            pending.push((partial_path(&id), 0, partial));
         }
     }
-    Ok(loaded.into_iter().map(|(id, c)| (id, c.body)).collect())
+    Ok(Loaded {
+        concepts: concepts.into_iter().map(|(id, c)| (id, c.body)).collect(),
+        partials,
+    })
 }
 
 fn body_line_in_file(source: &str, body: &str, line_in_body: usize) -> usize {
@@ -649,7 +717,7 @@ inputs:
         let mut reads = 0;
         let prompt = CompiledPrompt::compile_with(CLASSIFIER_PATH, USES_KNOWLEDGE, |id| {
             reads += 1;
-            assert_eq!(id, "billing/refunds");
+            assert_eq!(id, Dependency::Concept("billing/refunds"));
             Ok("---\ntype: policy\nverified: {by: linter/1}\n---\n30 days.\n".into())
         })
         .expect("compiles");
@@ -679,5 +747,52 @@ inputs:
             err.to_string().contains("knowledge/billing/refunds.md"),
             "{err}"
         );
+    }
+    /// Partials and a concept, as a working tree or a bundle would hand them over.
+    fn shared(needed: Dependency<'_>) -> Result<String, String> {
+        match needed {
+            Dependency::Partial("support/system") => {
+                Ok("{{ role(\"system\") }}{% include \"support/tone\" %}".into())
+            }
+            Dependency::Partial("support/tone") => Ok("Be brief. {{ knowledge(\"faq\") }}".into()),
+            Dependency::Partial("macros") => {
+                Ok("{% macro shout(x) %}{{ x | upper }}{% endmacro %}".into())
+            }
+            Dependency::Partial("broken") => Ok("line 1\n{% if %}".into()),
+            Dependency::Concept("faq") => Ok("---\ntype: faq\n---\nNo refunds.\n".into()),
+            other => Err(format!("{} does not exist", other.path())),
+        }
+    }
+
+    #[test]
+    fn partials_nest_carry_roles_and_knowledge_and_export_macros() {
+        let source = "---\nname: p\ninputs: [q]\n---\n{% include \"support/system\" %}{% import \"macros\" as m %}{{ role(\"user\") }}{{ m.shout(q) }}";
+        let prompt =
+            CompiledPrompt::compile_with(CLASSIFIER_PATH, source, shared).expect("compiles");
+        let messages = prompt.render_messages(context! { q => "hi" }).unwrap();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages[0].role, Role::System);
+        assert_eq!(messages[0].content, "Be brief. No refunds.");
+        assert_eq!(messages[1].content, "HI");
+    }
+
+    #[test]
+    fn a_missing_partial_is_named_with_the_line_of_its_include() {
+        let source = "---\nname: p\n---\nok\n{% include \"nowhere\" %}";
+        let err = CompiledPrompt::compile_with(CLASSIFIER_PATH, source, shared).unwrap_err();
+        assert_eq!(err.line(), Some(5));
+        assert!(err.to_string().contains("partials/nowhere.jinja"), "{err}");
+    }
+
+    #[test]
+    fn a_partial_that_does_not_compile_is_reported_in_its_own_file() {
+        let source = "---\nname: p\n---\n{% include \"broken\" %}";
+        let err = CompiledPrompt::compile_with(CLASSIFIER_PATH, source, shared).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("prompt file partials/broken.jinja"),
+            "{err}"
+        );
+        assert_eq!(err.line(), Some(2));
     }
 }
