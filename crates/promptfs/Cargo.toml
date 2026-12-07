@@ -27,6 +27,9 @@ regex = "1"
 # `default-features = false` drops `resolve-http` (reqwest + rustls): a schema in an eval file
 # must not make `eval` reach the network. See D-041.
 jsonschema = { version = "0.64", default-features = false }
+# Line diffs for the pull-request review (D-045): Myers' algorithm and unified output, no
+# dependencies of its own. The diff is the review, so it is not worth hand-rolling.
+similar = "3"
 thiserror = "2"
 # Blocking HTTP for one call: opening a pull request on GitHub (D-042). Small and sync, which is
 # all a CLI call needs; revisit once axum brings a tokio-based client. `native-tls` instead of

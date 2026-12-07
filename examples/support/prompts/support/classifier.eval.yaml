@@ -1,0 +1,18 @@
+description: The classifier names every queue and passes the request through untouched.
+defaultTest:
+  assert:
+    - type: icontains-all
+      value: [billing, shipping, technical]
+tests:
+  - description: refund request
+    vars:
+      user_input: I was charged twice for my order.
+    assert:
+      - type: contains
+        value: charged twice
+  - description: tracking question
+    vars:
+      user_input: Where is my parcel?
+    assert:
+      - type: contains
+        value: parcel

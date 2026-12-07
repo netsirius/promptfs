@@ -1,0 +1,54 @@
+name: promptfs review
+description: >-
+  Check, evaluate and review the prompts a pull request changes: compile errors, eval cases, and
+  the rendered prompt diffed against the base. Offline, with no PromptFS server.
+author: netsirius
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  working-directory:
+    description: The directory holding prompts/ and .promptfs/, relative to the repository root.
+    default: "."
+  base:
+    description: >-
+      The commit the review compares against. Defaults to the pull request's base; outside a
+      pull request, and with no base given, only check and eval run.
+    default: ""
+  eval:
+    description: Run each prompt's .eval.yaml cases, offline (`promptfs eval`).
+    default: "true"
+  comment:
+    description: >-
+      Post the review as one pull-request comment, edited in place on every push. Needs
+      `pull-requests: write`; on a fork's pull request the token cannot comment, and the review
+      stays in the job summary.
+    default: "true"
+  token:
+    description: The token the comment is posted with.
+    default: ${{ github.token }}
+
+outputs:
+  review:
+    description: Path of the Markdown review, when one was written.
+    value: ${{ steps.review.outputs.review }}
+  blocking:
+    description: '"true" when a prompt does not compile, a case fails, or a case regressed.'
+    value: ${{ steps.review.outputs.blocking }}
+
+runs:
+  using: composite
+  steps:
+    - id: review
+      shell: bash
+      # Inputs travel as environment variables, never spliced into the script: a branch name or
+      # a path is text an attacker can choose.
+      env:
+        PROMPTFS_DIR: ${{ inputs.working-directory }}
+        PROMPTFS_BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
+        PROMPTFS_EVAL: ${{ inputs.eval }}
+        PROMPTFS_COMMENT: ${{ inputs.comment }}
+        PROMPTFS_PR: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: '"$GITHUB_ACTION_PATH/action/review.sh"'

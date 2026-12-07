@@ -52,6 +52,14 @@ loads, and every command but `serve` runs offline against a checkout.
       SDKs load this file and render in-process. Exits 1 if a prompt is broken;
       it still ships as an error entry.
 
+  promptfs diff BASE HEAD [--markdown PATH|-] [--max-lines N]
+      Compare two checkouts of the same repository, the base of a pull request
+      and its head, as a Markdown review: prompts added, removed and changed,
+      settings that changed, each eval case's verdict on both sides and the
+      head render of its vars diffed against the base render. A BASE without
+      prompts/ counts as empty. Exits 1 if a head prompt does not compile or a
+      case that passed on the base fails on the head.
+
   promptfs serve
       The optional server: REST and MCP for clients with no SDK, live reload
       over webhook and SSE, the Alertmanager webhook. Not built yet.
@@ -92,6 +100,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         Some(action @ ("rollback" | "promote")) => rollout_command(action, &args[1..], out),
         Some("eval") => return crate::eval::run(&args[1..], out, err),
         Some("bundle") => return crate::bundle::run(&args[1..], out, err),
+        Some("diff") => return crate::diff::run(&args[1..], out, err),
         Some("serve") => return serve(err),
         None | Some("-h" | "--help" | "help") => {
             let _ = out.write_all(USAGE.as_bytes());

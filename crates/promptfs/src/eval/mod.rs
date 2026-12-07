@@ -24,7 +24,7 @@ use assertion::Checked;
 use report::{AssertionResult, CaseResult, Run, Status, SuiteResult};
 use spec::{Case, Provider, Suite};
 
-const EVAL_SUFFIX: &str = ".eval.yaml";
+pub(crate) const EVAL_SUFFIX: &str = ".eval.yaml";
 
 /// Where a report goes: a file, or stdout for `-`.
 const STDOUT: &str = "-";
@@ -438,6 +438,50 @@ fn conclude(result: &mut CaseResult, case: &Case) {
         result.status = Status::Failed;
         result.message = Some(format!("{failed} of {} assertion(s) failed", judged.len()));
     }
+}
+
+/// One case of an eval file, run offline: what `diff` lines up across the base and the head of
+/// a pull request (D-045). `vars` are the case's, `verdict` is `PASS`, `FAIL`, `ERROR` or `SKIP`.
+pub(crate) struct OfflineCase {
+    pub name: String,
+    pub vars: serde_json::Map<String, Value>,
+    pub verdict: &'static str,
+    pub message: Option<String>,
+}
+
+/// Parses `eval_file` and runs every case against `prompt` offline, exactly as `eval` without
+/// `--live` does. The error is the eval file's own problem, named by its repo path.
+pub(crate) fn run_offline(
+    root: &Path,
+    eval_file: &Path,
+    prompt_address: &str,
+    prompt: &CompiledPrompt,
+) -> Result<Vec<OfflineCase>, String> {
+    let eval_path = cli::repo_path(root, eval_file);
+    let source = cli::read_utf8(eval_file).map_err(|e| format!("{eval_path}: {e}"))?;
+    let dir = eval_file.parent().unwrap_or(Path::new("."));
+    let suite = spec::parse(&eval_path, dir, &source)?;
+    let options = Options {
+        target: root.to_path_buf(),
+        junit: None,
+        json: None,
+        live: false,
+        filter: None,
+        show_output: false,
+    };
+    Ok(suite
+        .cases
+        .iter()
+        .map(|case| {
+            let result = run_case(prompt_address, prompt, &suite, case, &options);
+            OfflineCase {
+                name: case.name.clone(),
+                vars: case.vars.clone(),
+                verdict: result.status.word(),
+                message: result.message,
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]
