@@ -53,7 +53,8 @@ with typed, optional and defaulted inputs (D-033), compiles a prompt once into a
 failing on a missing input by name (D-029). `Deployments::parse` reads `deployments.yaml` into
 one `Ruleset` per environment (D-031), and a ruleset resolves a prompt and routing key to a
 target, stably and by weight (D-030, D-032). `promptfs-server` has the offline `check` and
-`render` subcommands (D-036) and nothing else yet: no `git2`, no `axum`.
+`render` subcommands (D-036) and `eval`, which runs each prompt's `.eval.yaml` cases (D-041), and
+nothing else yet: no `git2`, no `axum`.
 Everything else below is decided but not built — this file records decisions already made
 so agents don't re-litigate them. Full spec, pipelines and rationale:
 [`docs/architecture.md`](docs/architecture.md) — read it on demand, not by default.
@@ -180,6 +181,10 @@ delimited by `---`, then a Jinja2 body. The body may split itself into chat mess
 `{{ role("system"|"user"|"assistant") }}` and insert earlier turns with `{{ history(list) }}`
 (D-035); a body with neither is one user message.
 
+Eval file: promptfoo's test-case shape — `tests[]` of `description`, `vars`, `assert[]`,
+`threshold`, plus `defaultTest` — against the sibling prompt. Optional `provider` and `grader`
+are argv commands that run only under `--live` (D-041).
+
 Deployment file: `deployments.<namespace>/<name>.environments.<env>` with `strategy` and
 weighted `targets`, each target a Git ref (`tags/v1.2.0`, `heads/main`). It is read at the
 control ref, `heads/main` unless configured, and a prompt with no entry for an environment
@@ -217,6 +222,7 @@ cargo fmt
 cargo run -p promptfs-server      # dev server — placeholder until the render endpoint lands
 cargo run -p promptfs-server -- check DIR                    # compile every prompt (D-036)
 cargo run -p promptfs-server -- render FILE --vars-file v.json [--messages]
+cargo run -p promptfs-server -- eval DIR [--junit j.xml] [--json r.json] [--live]  # D-041
 
 cd studio && npm run dev          # phase 3: Studio dev server (proxies to :8080)
 cd studio && npm run build        # phase 3: produces studio/dist/, consumed by rust-embed

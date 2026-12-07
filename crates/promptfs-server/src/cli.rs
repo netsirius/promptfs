@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use promptfs_core::{CompiledPrompt, DEPLOYMENTS_PATH, Deployments};
 
 /// The directory every prompt lives under, and the suffix that marks a file as one (§4).
-const PROMPTS_DIR: &str = "prompts";
-const PROMPT_SUFFIX: &str = ".prompt.md";
+pub(crate) const PROMPTS_DIR: &str = "prompts";
+pub(crate) const PROMPT_SUFFIX: &str = ".prompt.md";
 
 pub const USAGE: &str = "\
 usage:
@@ -27,6 +27,15 @@ usage:
       Render one prompt file. Variables are a JSON object read from PATH, or
       from stdin with `-`; none means {}. --messages prints the chat messages
       as a JSON array instead of the body.
+
+  promptfs-server eval [DIR|FILE] [--junit PATH] [--json PATH] [--live]
+                       [--filter TEXT] [--show-output]
+      Run the test cases in every prompts/**/*.eval.yaml under DIR (default: .),
+      or in one FILE, against the sibling .prompt.md. Offline by default: cases
+      check the rendered prompt. --live also runs cases whose provider is a
+      command, and llm-rubric assertions through the grader command. --junit
+      writes JUnit XML, --json a CTRF report (`-` is stdout). --show-output puts
+      the output under test into failure reports. Exits 1 if any case fails.
 ";
 
 /// Exit codes: 0 everything passed, 1 a prompt or the deployments file is invalid, 2 the
@@ -41,6 +50,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
     let result = match args.first().map(String::as_str) {
         Some("check") => check(&args[1..], out),
         Some("render") => render(&args[1..], stdin, out),
+        Some("eval") => return crate::eval::run(&args[1..], out, err),
         Some("-h" | "--help" | "help") => {
             let _ = out.write_all(USAGE.as_bytes());
             return OK;
@@ -91,7 +101,7 @@ fn check(args: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
     }
 
     let mut files = Vec::new();
-    collect_prompts(&prompts, &mut files)?;
+    collect_files(&prompts, PROMPT_SUFFIX, &mut files)?;
     files.sort();
 
     let mut problems = Vec::new();
@@ -133,20 +143,20 @@ fn check(args: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
     }
 }
 
-/// Every `*.prompt.md` below `dir`. Symlinks are not followed: a link can leave the
-/// repository or loop, and Git stores a link as a link, not as the file it points at.
-fn collect_prompts(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+/// Every file below `dir` whose name ends in `suffix`. Symlinks are not followed: a link can
+/// leave the repository or loop, and Git stores a link as a link, not as the file it points at.
+pub(crate) fn collect_files(dir: &Path, suffix: &str, files: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() {
-            collect_prompts(&path, files)?;
+            collect_files(&path, suffix, files)?;
         } else if kind.is_file()
             && path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(PROMPT_SUFFIX))
+                .is_some_and(|name| name.ends_with(suffix))
         {
             files.push(path);
         }
@@ -155,7 +165,7 @@ fn collect_prompts(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 
 /// The path the server would name this file by: relative to the repository root, with `/`.
-fn repo_path(root: &Path, file: &Path) -> String {
+pub(crate) fn repo_path(root: &Path, file: &Path) -> String {
     let relative = file.strip_prefix(root).unwrap_or(file);
     relative
         .components()
@@ -164,7 +174,7 @@ fn repo_path(root: &Path, file: &Path) -> String {
         .join("/")
 }
 
-fn read_utf8(file: &Path) -> Result<String, String> {
+pub(crate) fn read_utf8(file: &Path) -> Result<String, String> {
     let bytes = fs::read(file).map_err(|cause| cause.to_string())?;
     String::from_utf8(bytes).map_err(|_| "is not valid UTF-8".to_string())
 }
@@ -172,7 +182,7 @@ fn read_utf8(file: &Path) -> Result<String, String> {
 /// The error and every cause under it, on one line. The causes here are serde's and
 /// minijinja's compile errors: they describe the file, never render variables, because
 /// nothing is rendered.
-fn chain(error: &dyn std::error::Error) -> String {
+pub(crate) fn chain(error: &dyn std::error::Error) -> String {
     let mut line = error.to_string();
     let mut cause = error.source();
     while let Some(next) = cause {
