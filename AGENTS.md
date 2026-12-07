@@ -169,7 +169,8 @@ it breaks every existing user.
 └── config.yaml
 ```
 
-Prompt file: YAML frontmatter (`name`, `description`, `model`, `temperature`, `inputs`)
+Prompt file: YAML frontmatter (`name`, `description`, `model`, `temperature`, `config`,
+`inputs` — a list of names or a map of name to `type`/`description`/`optional`/`default`, D-033)
 delimited by `---`, then a Jinja2 body.
 
 Deployment file: `deployments.<namespace>/<name>.environments.<env>` with `strategy` and

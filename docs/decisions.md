@@ -765,3 +765,39 @@ points. After the first wheel this is frozen with the hash (D-008).
 
 **Would invalidate this:** a real need to split traffic below 0.01%, which would mean a new space
 behind a new bundle format version.
+
+---
+
+## D-033 · Inputs may be typed, optional or defaulted; model settings pass through as `config`
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** managed-repo contract, invariants 2 and 6, D-021, D-029
+
+`inputs:` keeps its list form — a bare name is a required input of any type — and also accepts a
+map of name to `type`, `description`, `optional` and `default`, read in file order. `type` is one
+of `string`, `number`, `integer`, `boolean`, `array`, `object`; an unknown one fails the file, and
+so does an input declared twice. At render, in declaration order: a supplied value of the wrong
+type fails with `InputWrongType` naming the input and the declared type; an absent input takes its
+default, is skipped when optional, and otherwise fails with `InputNotFound` as before. A null is of
+no type. `config:` is a map passed through as written and never read by PromptFS.
+
+**Rejected:** inferring inputs from the template — it cannot tell a required input from one the
+template guards with `is defined`, and it names no type. Full JSON Schema for inputs, as dotprompt's
+Picoschema or Prompty's property lists approach it — a much larger public surface to freeze in the
+first wheel, when six kinds cover what a prompt's variables are. Named model fields (`max_tokens`,
+`top_p`, `stop`) in `PromptMeta` — each one is a release of ours chasing a provider's API, which
+D-013 already refuses for request shapes.
+
+**Why:** D-029 left optional inputs as "an additive frontmatter field" for the day they were
+needed; agents and chat prompts need them now, along with defaults and types, and all three are
+additive under D-021 — every file valid before is valid and means the same. A type check turns "the
+caller passed a dict where the prompt expected a string" from a garbled prompt into an error that
+names the input, and it costs a kind comparison per declared input. The error carries the declared
+type and never the value's, because the value's type is still a fact about caller data
+(invariant 2). Defaults are converted to engine values once at compile time, so applying one on the
+render path is a merge, not a YAML conversion (invariant 6). An unknown `type` fails the file for
+the reason D-031 fails an unknown `strategy`: an older reader ignoring it would accept values the
+author meant to refuse.
+
+**Would invalidate this:** prompts needing nested shapes validated (an object with required keys).
+That is a `schema:` field beside `type`, additive, not a reason to replace `type`.
+

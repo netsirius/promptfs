@@ -4,11 +4,12 @@
 //! server, the wheel and the Studio preview all get their escaping and their undefined policy
 //! from here, or they do not get them at all.
 
+use minijinja::value::ValueKind;
 use minijinja::{AutoEscape, Environment, UndefinedBehavior, Value};
 use serde::Serialize;
 
 use crate::error::PromptError;
-use crate::meta::PromptMeta;
+use crate::meta::{InputKind, PromptMeta};
 use crate::parse::split_frontmatter;
 
 /// Line 1 is the opening `---`, so the YAML block always starts on line 2.
@@ -22,6 +23,9 @@ pub struct CompiledPrompt {
     /// names.
     prompt_path: String,
     meta: PromptMeta,
+    /// Each declared input's default as an engine value, parallel to `meta.inputs`. Converted
+    /// once here so that a render applying one does no YAML conversion (invariant 6).
+    input_defaults: Vec<Option<Value>>,
     env: Environment<'static>,
 }
 
@@ -70,9 +74,16 @@ impl CompiledPrompt {
                 cause,
             })?;
 
+        let input_defaults = meta
+            .inputs
+            .iter()
+            .map(|input| input.default.as_ref().map(Value::from_serialize))
+            .collect();
+
         Ok(Self {
             prompt_path: prompt_path.to_string(),
             meta,
+            input_defaults,
             env,
         })
     }
@@ -80,21 +91,17 @@ impl CompiledPrompt {
     /// Renders the compiled body with `variables`.
     ///
     /// This is the call path of invariant 6: looking the template up is a map lookup and
-    /// rendering allocates the output `String` and nothing else. Anything that parses or
-    /// compiles belongs in [`compile`](Self::compile).
+    /// rendering allocates the output `String` and nothing else, unless a declared default has
+    /// to be merged in. Anything that parses or compiles belongs in [`compile`](Self::compile).
     ///
-    /// Declared `inputs:` are checked first, so a missing one is named in the error; the
-    /// engine's strict mode only catches what the author did not declare, and names nothing.
+    /// Declared `inputs:` are checked first, so a missing or mistyped one is named in the
+    /// error; the engine's strict mode only catches what the author did not declare, and
+    /// names nothing.
     pub fn render(&self, variables: impl Serialize) -> Result<String, PromptError> {
         // Converted once and handed to the engine as is: minijinja would convert anyway, so
         // the check costs no second conversion (invariant 6).
         let variables = Value::from_serialize(&variables);
-        if let Some(input_name) = self.first_missing_input(&variables) {
-            return Err(PromptError::InputNotFound {
-                input_name: input_name.to_string(),
-                prompt_path: self.prompt_path.clone(),
-            });
-        }
+        let variables = self.check_inputs(variables)?;
 
         let template = self.env.get_template(&self.prompt_path).map_err(|cause| {
             PromptError::RenderFailed {
@@ -111,26 +118,71 @@ impl CompiledPrompt {
             })
     }
 
-    /// The first input declared in `inputs:`, in declaration order, that `variables` does not
-    /// carry. Borrowed from `meta`: the only allocation is the error's, on the failure path.
-    fn first_missing_input(&self, variables: &Value) -> Option<&str> {
-        // A supplied `None` is a value, not an absence: only undefined counts as missing.
-        self.meta
-            .inputs
-            .iter()
-            .find(|name| {
-                variables
-                    .get_attr(name)
-                    .ok()
-                    .is_none_or(|value| value.is_undefined())
-            })
-            .map(String::as_str)
+    /// Walks the declared inputs in declaration order: the first absent one without a default
+    /// or `optional: true` fails, as does the first whose value has the wrong type. Returns the
+    /// variables with any defaults merged in — the same value, untouched, when none applies.
+    fn check_inputs(&self, variables: Value) -> Result<Value, PromptError> {
+        let mut defaults = Vec::new();
+        for (input, default) in self.meta.inputs.iter().zip(&self.input_defaults) {
+            // A supplied `None` is a value, not an absence: only undefined counts as missing.
+            let supplied = variables
+                .get_attr(&input.name)
+                .ok()
+                .filter(|value| !value.is_undefined());
+            match (supplied, default) {
+                (Some(value), _) => {
+                    if let Some(kind) = input.kind.filter(|&kind| !has_kind(&value, kind)) {
+                        return Err(PromptError::InputWrongType {
+                            input_name: input.name.clone(),
+                            expected: kind.as_str(),
+                            prompt_path: self.prompt_path.clone(),
+                        });
+                    }
+                }
+                (None, Some(default)) => defaults.push((input.name.as_str(), default.clone())),
+                (None, None) if input.optional => {}
+                (None, None) => {
+                    return Err(PromptError::InputNotFound {
+                        input_name: input.name.clone(),
+                        prompt_path: self.prompt_path.clone(),
+                    });
+                }
+            }
+        }
+        if defaults.is_empty() {
+            return Ok(variables);
+        }
+        let supplied = variables
+            .try_iter()
+            .into_iter()
+            .flatten()
+            .filter_map(|key| {
+                let value = variables.get_item(&key).ok()?;
+                Some((key.as_str()?.to_string(), value))
+            });
+        let defaults = defaults
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value));
+        Ok(Value::from_iter(supplied.chain(defaults)))
     }
 
     /// The frontmatter, parsed once at compile time. `model` and `temperature` travel with
     /// the render result so the caller configures its client from the prompt.
     pub fn meta(&self) -> &PromptMeta {
         &self.meta
+    }
+}
+
+/// Whether `value` is of the declared `kind`. A null is of no kind: an author who declares a
+/// type and accepts null writes `optional: true` and leaves the input out instead.
+fn has_kind(value: &Value, kind: InputKind) -> bool {
+    match kind {
+        InputKind::String => value.kind() == ValueKind::String,
+        InputKind::Number => value.kind() == ValueKind::Number,
+        InputKind::Integer => value.is_integer(),
+        InputKind::Boolean => value.kind() == ValueKind::Bool,
+        InputKind::Array => value.kind() == ValueKind::Seq,
+        InputKind::Object => value.kind() == ValueKind::Map,
     }
 }
 
@@ -204,7 +256,13 @@ mod tests {
         let prompt = classifier();
         assert_eq!(prompt.meta().name, "classifier");
         assert_eq!(prompt.meta().model.as_deref(), Some("gpt-4o-mini"));
-        assert_eq!(prompt.meta().inputs, ["user_input", "customer_tier"]);
+        assert!(
+            prompt
+                .meta()
+                .inputs
+                .names()
+                .eq(["user_input", "customer_tier"])
+        );
     }
 
     /// Invariant 3. minijinja picks escaping from the template name's extension, and the
@@ -327,7 +385,7 @@ mod tests {
         );
     }
 
-    /// Pins the comment in `first_missing_input`: an explicit null is supplied.
+    /// Pins the comment in `check_inputs`: an explicit null is supplied.
     #[test]
     fn a_declared_input_supplied_as_none_is_not_missing() {
         let body = classifier()
@@ -375,5 +433,84 @@ mod tests {
         let body = &source[source.len() - "first\nsecond\n".len()..];
         assert_eq!(body_line_in_file(source, body, 1), 4);
         assert_eq!(body_line_in_file(source, body, 2), 5);
+    }
+
+    const TYPED: &str = "---
+name: typed
+inputs:
+  question:
+    type: string
+  max_items:
+    type: integer
+    default: 3
+  note:
+    optional: true
+---
+{{ question }} ({{ max_items }}){% if note is defined %} {{ note }}{% endif %}
+";
+
+    fn typed() -> CompiledPrompt {
+        CompiledPrompt::compile(CLASSIFIER_PATH, TYPED).expect("compiles")
+    }
+
+    #[test]
+    fn a_left_out_input_takes_its_declared_default() {
+        let body = typed()
+            .render(context! { question => "Why?" })
+            .expect("renders");
+        assert_eq!(body, "Why? (3)\n");
+    }
+
+    #[test]
+    fn a_supplied_value_wins_over_the_default() {
+        let body = typed()
+            .render(context! { question => "Why?", max_items => 5, note => "thanks" })
+            .expect("renders");
+        assert_eq!(body, "Why? (5) thanks\n");
+    }
+
+    #[test]
+    fn an_optional_input_may_be_left_out() {
+        assert!(typed().render(context! { question => "Why?" }).is_ok());
+    }
+
+    /// The declared type, never the value: the value is caller data (invariant 2).
+    #[test]
+    fn a_value_of_the_wrong_type_is_named_without_its_value() {
+        let err = typed()
+            .render(context! { question => "Why?", max_items => SECRET })
+            .expect_err("a string is not an integer");
+        match &err {
+            PromptError::InputWrongType {
+                input_name,
+                expected,
+                ..
+            } => {
+                assert_eq!(input_name, "max_items");
+                assert_eq!(*expected, "integer");
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+        assert!(!err.to_string().contains(SECRET), "{err}");
+        assert!(!format!("{err:?}").contains(SECRET), "{err:?}");
+    }
+
+    #[test]
+    fn a_typed_input_supplied_as_none_is_the_wrong_type() {
+        let err = typed()
+            .render(context! { question => () })
+            .expect_err("null is not a string");
+        assert!(matches!(err, PromptError::InputWrongType { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_required_typed_input_left_out_is_still_not_found() {
+        let err = typed()
+            .render(context! {})
+            .expect_err("question is required");
+        assert!(
+            matches!(&err, PromptError::InputNotFound { input_name, .. } if input_name == "question"),
+            "{err:?}"
+        );
     }
 }
