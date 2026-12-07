@@ -1,0 +1,25 @@
+[package]
+name = "promptfs-py"
+description = "The PromptFS core as a Python extension: load a bundle, resolve and render in-process."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Turned on by maturin only: linking as an extension module leaves libpython unresolved,
+# which breaks `cargo test` if it is on by default.
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+promptfs-core = { path = "../promptfs-core" }
+# abi3-py310: one wheel per platform covers every CPython from 3.10, the oldest the CI runners
+# still install, so the oldest we can test (architecture §3.3).
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+# The bundle arrives as JSON bytes read by the Python side; the core never parses JSON.
+serde_json = "1.0"
