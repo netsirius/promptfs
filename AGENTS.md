@@ -210,6 +210,8 @@ cargo clippy --workspace -- -D warnings
 cargo fmt
 
 cargo run -p promptfs-server      # dev server — placeholder until the render endpoint lands
+cargo run -p promptfs-server -- check fixtures/repo          # compile every prompt (D-036)
+cargo run -p promptfs-server -- render FILE --vars-file v.json [--messages]
 
 cd studio && npm run dev          # phase 3: Studio dev server (proxies to :8080)
 cd studio && npm run build        # phase 3: produces studio/dist/, consumed by rust-embed

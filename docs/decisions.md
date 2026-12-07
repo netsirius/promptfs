@@ -868,3 +868,36 @@ nothing a model would read, and it costs one scan of the variables, only for pro
 **Would invalidate this:** providers needing message parts beyond text (images, tool calls) in the
 template. That is a richer `history()` entry and a `Message` with parts, additive; the marker scheme
 stays.
+
+---
+
+## D-036 · `check` and `render` are offline subcommands of the server binary
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-015, the binary's surface
+
+`promptfs-server check [DIR]` compiles every `prompts/**/*.prompt.md` in a working tree and parses
+`.promptfs/deployments.yaml` if present, printing each failure with its file and line and exiting 1.
+`promptfs-server render FILE [--vars-file PATH|-] [--messages]` renders one file and prints the body,
+or the chat messages as JSON. Both read the disk and hand the bytes to the core; neither touches Git
+or a server.
+
+Variables come only from a file or stdin, never from an argument: an argument lands in shell history
+and in `ps`, and render variables are caller data (invariant 2). Errors print the core's `Display`,
+which names the input and never its value.
+
+`check` does not verify that deployed refs contain the prompts they route to: those refs are not on
+disk. That belongs to the bundle build, which reads Git (task 7).
+
+**Rejected:** a separate `promptfs-cli` crate — D-015's argument holds: the binary is the artifact
+we ship, and these commands are a few hundred lines of std. `clap` — two subcommands and three flags
+do not pay for a dependency; it is the obvious move once `pull`, `bundle` and `serve` arrive.
+Variables as an inline `--vars '{...}'` argument, the usual CLI convenience, for the reason above.
+
+**Why:** an author needs to know a prompt compiles before pushing it, and CI needs the same answer
+on every pull request, before any server exists. Rendering locally through the core is also the
+cheapest way to see exactly what an SDK will send — the same code, by invariant 8.
+
+**Would invalidate this:** the binary's size or system dependencies (`libgit2`) becoming a cost for
+people who only want `check` in CI. Then the offline commands move to a small crate of their own,
+which is D-015's own invalidation condition.
+
