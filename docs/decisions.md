@@ -1031,3 +1031,47 @@ that injects knowledge into prompts is where the value is, and it is additive.
 **Would invalidate this:** OKF changing the meaning of `superseded_by` or the `x-` rule before 1.0. Then
 ours keeps its meaning, documented as diverging.
 
+
+---
+
+## D-043 · The TypeScript SDK is a thin wasm-bindgen module plus plain TypeScript
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-010, D-011, D-034, D-038, D-039, invariants 2, 4 and 8
+
+`crates/promptfs-wasm` is the twin of `promptfs-py`: a `Bundle` that parses bundle JSON, loads it
+through `LoadedBundle` and renders. Variables go in as JSON; the result comes back as one JSON
+envelope, `{"ok": …}` or `{"error": {"kind", "message"}}`, which the SDK turns into a frozen `Result`
+or a typed error (`PromptNotDeployed`, `PromptBroken`, `RenderFailed`, `InvalidBundle`, all
+`PromptFSError`). Everything else is TypeScript in `sdks/typescript`, published as `promptfs` on
+npm, with the Python SDK's API in JavaScript's idiom: `render`/`renderMessages(prompt, variables,
+{ routingKey })`, `load`, `reload`, `onRender`, `feedback`, and camelCase fields (`resolvedRef`,
+`bundleVersion`, `sourceOid`). The wire names stay snake_case; only the JS surface is camelCase.
+
+One `--target web` build of the glue serves both runtimes through conditional `exports`. The Node
+entry instantiates the module synchronously on import (`initSync` over the `.wasm` bytes), so
+`new Client(...)` and `Client.fromFile(...)` work at once, as in Python. The browser entry exports
+`init()`, which must resolve before the first `Client`, because browsers compile wasm asynchronously.
+
+The routing key follows invariant 4: explicit, then the OpenTelemetry trace id, then
+`withRoutingKey(key, fn)` (Node's `AsyncLocalStorage`, the counterpart of a contextvar), then a
+random key with one `process.emitWarning`. The browser has no context hop: there is no equivalent
+of `AsyncLocalStorage` there, and a stack-based imitation would silently lose the key at the first
+`await`. Telemetry uses the OpenTelemetry API as an optional peer dependency: Node finds it itself,
+a browser passes `trace` in `opentelemetry`. Same switches and events as D-039.
+
+The module is built with a dedicated `wasm` cargo profile (`opt-level = "z"`, LTO) and its `name`
+section dropped after `wasm-bindgen`: 2.1 MB → 0.9 MB, 315 KB gzipped.
+
+**Rejected:** `serde-wasm-bindgen` or `js-sys` to pass JS objects and throw JS errors from Rust — two
+dependencies for an unmeasured gain; the JSON crossing is marked `ponytail:` as in D-039. Separate
+`nodejs` and `web` builds — two copies of a 0.9 MB module in the package for no behaviour difference.
+Inlining the module as base64 — a third larger and defeats streaming compilation. `wasm-pack` — it
+wraps `wasm-bindgen-cli` and writes its own `package.json`, which we want to own. `wasm-opt` — a
+binaryen dependency for the last ~15%; it is the upgrade if size matters.
+
+**Why:** the boundary keeps invariant 8 structural — JavaScript never renders — and the parts that
+are about JavaScript stay idiomatic and testable with `node --test`. Same API shape as Python means
+one set of docs and one mental model across languages.
+
+**Would invalidate this:** a profile showing the JSON crossing matters next to a model call, or a
+runtime the `web` target cannot load. Then the module changes; the TypeScript API does not.
