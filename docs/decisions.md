@@ -959,3 +959,53 @@ anything (D-001) or proxying model calls (D-012). Once a customer builds an aler
 **Would invalidate this:** OpenTelemetry standardising prompt attributes. Then both are emitted for a
 major version and ours are deprecated, never silently dropped.
 
+---
+
+## D-042 · The monitor decides, promptfs acts: rollback and promotion are Git commits
+
+**Date:** 2026-12-07 · **Status:** proposed · **Touches:** invariants 1 and 5, managed-repo contract, D-026, D-031, D-038
+
+promptfs never judges whether a canary is worse. The customer's monitor does, from the `promptfs.*`
+attributes (D-038), and tells promptfs to act: an Alertmanager-format webhook on the server, or
+`promptfs-server rollback` / `promote` from a script or CI job. Acting means rewriting
+`.promptfs/deployments.yaml` at the control ref and publishing it as a pull request (default) or a
+commit, as the prompt's `rollout.apply: pull_request | commit` declares. A CLI `--mode` overrides it;
+a webhook cannot.
+
+- **Stable and canary.** The first target of a deployment is its stable target; every other is a
+  canary. `rollback` sets the named canary, or every canary, to weight 0, and refuses the stable
+  target. `promote --weight N` moves one canary to N and gives the difference to the stable target,
+  so the total is unchanged; `promote` alone makes the canary the stable target and removes its
+  entry.
+- **Text edits, not re-serialisation.** The file is parsed by a YAML 1.2 event parser
+  (`saphyr-parser`) that reports each scalar's position, and only those bytes are replaced. The
+  input must load in the core before the edit and the output after it (D-031).
+- **Idempotent.** A canary already at 0 writes nothing. A pull request goes on a branch named after
+  the action, prompt and environment, force-pushed, so a repeated alert updates one pull request.
+- **The webhook is framework-free.** `rollout::alertmanager::handle(body, token_environment,
+  executor)` parses and acts; the HTTP handler (proposed route `POST /v1/webhooks/alertmanager`, the one `docs/monitoring/`
+  configures) authenticates, calls it, and answers with its status:
+  400 malformed, 403 an alert outside the token's environment (nothing runs), 503 a transient
+  failure so Alertmanager retries, 422 a permanent one, 200 otherwise. Only `firing` alerts with a
+  `promptfs_prompt` label act, and only as rollback.
+
+**Rejected:** promptfs computing error ratios or significance itself — it would need to store
+metrics (D-001) and would duplicate what Datadog, Grafana or Langfuse already do well. A runtime
+kill switch in the server — state outside Git (invariant 1), invisible to SDKs on snapshots, and
+unaudited. Re-serialising the YAML with serde — drops every comment and reformats the file the
+author reviews. `yaml-edit` (lossless CST) — younger and far less used than `saphyr-parser`, for an
+edit that only replaces scalars. Marking the stable target with a new field — a contract change for
+a fact the order already states, and the documented example already puts it first. Triggering
+promotion from an alert, or from a resolved one — promotion needs more evidence than rollback, and a
+silent alert is not evidence. Shelling out to `git` or `gh` — AGENTS.md: `git2` only, and a server
+image has neither binary.
+
+**Why:** the rollback is a commit, so it is audited, reviewable, rebuildable from Git and reaches
+every SDK by the path that already exists (invariant 5); D-034's no-backwards rule admits it because
+a revert is a new commit. Alertmanager's payload is what Prometheus and Grafana already emit and
+what Datadog can be made to emit, so no monitor needs a promptfs-specific integration.
+
+**Would invalidate this:** customers needing rollback faster than a Git round trip (push, webhook,
+bundle). Then the answer is a shorter path for the same commit, not state outside Git. Or a
+provider other than GitHub: the `PullRequests` trait is where it plugs in.
+

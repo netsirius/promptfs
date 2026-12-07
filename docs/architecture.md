@@ -204,11 +204,13 @@ You are a support agent. Answer briefly.
 ```yaml
 deployments:
   support/classifier:
+    rollout:
+      apply: pull_request        # or commit; how rollback/promote land (D-042)
     environments:
       production:
         strategy: canary
         targets:
-          - ref: "tags/v1.2.0"
+          - ref: "tags/v1.2.0"   # the first target is the stable one
             weight: 85
           - ref: "heads/canary-gpt4o"
             weight: 15
@@ -222,6 +224,10 @@ This file is read at the **control ref** — `heads/main` unless configured — 
 target's prompt source is read at the target's own ref (D-022). The environments that exist
 are the ones the file names, and a prompt with no entry for an environment is not served
 there: deploying is always explicit (D-023).
+
+The first target of a deployment is its **stable** target and every other one is a
+**canary**. `rollout.apply` is optional and only read by rollback and promotion (§5.6); the
+router ignores it.
 
 ## 5. Engine architecture (DB-less core)
 
@@ -414,6 +420,28 @@ traces cannot be attributed to a prompt version.
      ephemeral disk, rebuilds the affected bundles and pushes them to connected SDKs: the
      same path as a change pushed from a terminal. The server learns about its own writes
      the way it learns about anyone else's.
+
+### 5.6 Rollback and promotion (D-042)
+
+The monitor decides, promptfs acts. Whether a canary is worse is a question of metrics,
+thresholds and statistics that the customer's observability stack already answers, from the
+`promptfs.*` span attributes (D-038). promptfs only changes the deployment:
+
+1. An alert fires. Alertmanager, or Grafana's webhook contact point, posts its standard
+   webhook payload to the server with a token scoped to the environment (D-026); any other
+   monitor runs `promptfs-server rollback PROMPT --env ENV` in a CI job instead. The alert's
+   labels name the prompt, the environment and optionally the canary ref.
+2. promptfs reads `deployments.yaml` at the control ref, sets that canary's weight to 0 by
+   rewriting only that scalar — comments and formatting survive — and checks that the result
+   still loads.
+3. It publishes the change as `rollout.apply` says: a pull request on
+   `promptfs/rollback/<prompt>/<env>` (the default), or a commit on the control branch.
+4. The change reaches SDKs like any other commit: Git webhook → bundle → SSE.
+
+`promote` is the same path for the next step of a ramp (`--weight N`) or for making the canary
+stable. It is never triggered by an alert: promotion needs more evidence than rollback, and an
+alert that stopped firing is not evidence. Example alert rules, dashboards and webhook
+configurations for Prometheus, Grafana and Datadog are in [`docs/monitoring/`](monitoring/).
 
 ### 5.5 Provider keys in Studio
 
