@@ -282,15 +282,15 @@ The request carries a bearer token scoped to that environment (D-026), and an en
 {
   "format": 1,
   "env": "production",
-  "version": "sha256:…",          // content hash; served as ETag
+  "version": "fnv1a64:…",         // content hash; served as ETag (D-037)
   "from_commit": "a1b2c3d",       // the control ref's commit (D-022)
   "from_commit_time": 1796515200, // its committer time, Unix seconds: orders bundles (D-034)
   "prompts": {
     "support/classifier": {
       "strategy": "weighted",
       "targets": [
-        { "ref": "tags/v1.2.0", "weight": 90, "commit": "…", "source": "---\nname:…" },
-        { "ref": "heads/exp",   "weight": 10, "commit": "…", "source": "---\nname:…" }
+        { "ref": "tags/v1.2.0", "weight": 90, "commit": "…", "blob": "…", "source": "---\nname:…" },
+        { "ref": "heads/exp",   "weight": 10, "commit": "…", "blob": "…", "source": "---\nname:…" }
       ]
     },
     "support/broken": {
@@ -300,6 +300,13 @@ The request carries a bearer token scoped to that environment (D-026), and an en
   }
 }
 ```
+
+**Built and loaded by the core.** `promptfs_core::build_bundle` turns a ruleset into this
+document, given a closure that reads one file at one ref; the server and `promptfs bundle`
+supply the Git reads and nothing else, so they cannot build different bundles (D-037).
+`LoadedBundle::load` is the SDK's half: it compiles every target once and resolves a prompt
+and a routing key to the compiled target plus its identity, with the `promptfs.*` telemetry
+attributes ready for the caller's span (D-038).
 
 **Validated before it ships.** The server compiles every target while building the bundle.
 Anything that fails to compile travels as `error` with no `source`; the SDK raises only if

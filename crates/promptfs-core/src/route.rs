@@ -105,7 +105,18 @@ impl Deployment {
 
     /// The same key always picks the same target; across many keys, picks land on the weights.
     pub fn pick(&self, key: RoutingKey<'_>) -> &Target {
+        self.pick_indexed(key).1
+    }
+
+    /// [`pick`](Self::pick), with the target's position in declaration order, so a caller
+    /// holding data parallel to the targets reaches it without a search.
+    pub fn pick_indexed(&self, key: RoutingKey<'_>) -> (usize, &Target) {
         self.target_at(self.bucket(key))
+    }
+
+    /// The targets in declaration order.
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
     }
 
     /// Where `key` lands in `0..BUCKETS`. The hashed bytes are the prompt address, a NUL, then
@@ -119,11 +130,12 @@ impl Deployment {
     /// The target whose slice of `0..BUCKETS` contains `bucket`. Targets own consecutive
     /// slices in declaration order, each as wide as its share of the total weight: weights
     /// `[1, 3]` give the first target `0..2_500` and the second `2_500..10_000`.
-    fn target_at(&self, bucket: u64) -> &Target {
-        for (target, &slice_end) in self.targets.iter().zip(&self.bucket_ends) {
+    fn target_at(&self, bucket: u64) -> (usize, &Target) {
+        for (index, (target, &slice_end)) in self.targets.iter().zip(&self.bucket_ends).enumerate()
+        {
             // `<`, not `<=`: `slice_end` is where the next target's slice starts.
             if bucket < slice_end {
-                return target;
+                return (index, target);
             }
         }
         unreachable!("the last slice ends at BUCKETS and bucket is reduced modulo BUCKETS")
@@ -140,7 +152,7 @@ fn scale_to_buckets(cumulative_weight: u64, total_weight: u64) -> u64 {
 
 /// FNV-1a, 64-bit, as published. Its constants are the contract: changing either re-routes
 /// every key in production. Pinned by `fnv1a_matches_the_published_vectors`.
-fn fnv1a_64(bytes: impl IntoIterator<Item = u8>) -> u64 {
+pub(crate) fn fnv1a_64(bytes: impl IntoIterator<Item = u8>) -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     bytes.into_iter().fold(OFFSET_BASIS, |hash, byte| {
@@ -227,10 +239,10 @@ mod tests {
     #[test]
     fn slice_boundaries_follow_the_weights() {
         let deployment = deployment(&[(STABLE, 1), (CANARY, 3)]);
-        assert_eq!(deployment.target_at(0).git_ref.as_str(), STABLE);
-        assert_eq!(deployment.target_at(2_499).git_ref.as_str(), STABLE);
-        assert_eq!(deployment.target_at(2_500).git_ref.as_str(), CANARY);
-        assert_eq!(deployment.target_at(BUCKETS - 1).git_ref.as_str(), CANARY);
+        assert_eq!(deployment.target_at(0).1.git_ref.as_str(), STABLE);
+        assert_eq!(deployment.target_at(2_499).1.git_ref.as_str(), STABLE);
+        assert_eq!(deployment.target_at(2_500).1.git_ref.as_str(), CANARY);
+        assert_eq!(deployment.target_at(BUCKETS - 1).1.git_ref.as_str(), CANARY);
     }
 
     #[test]
@@ -238,7 +250,7 @@ mod tests {
         let deployment = deployment(&[(STABLE, 2), (CANARY, 0), ("heads/main", 2)]);
         let picked: Vec<&str> = [0, 4_999, 5_000, BUCKETS - 1]
             .into_iter()
-            .map(|bucket| deployment.target_at(bucket).git_ref.as_str())
+            .map(|bucket| deployment.target_at(bucket).1.git_ref.as_str())
             .collect();
         assert_eq!(picked, [STABLE, STABLE, "heads/main", "heads/main"]);
     }

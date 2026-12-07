@@ -80,6 +80,29 @@ pub enum PromptError {
     },
 }
 
+impl PromptError {
+    /// The line in the file the author should look at, where the error has one.
+    pub fn line(&self) -> Option<usize> {
+        match self {
+            Self::InvalidFrontmatter { line, .. } | Self::InvalidTemplate { line, .. } => *line,
+            _ => None,
+        }
+    }
+
+    /// The message and every cause under it, on one line. Safe to ship and to log: no variant
+    /// and no cause carries a render variable (invariant 2, pinned by the tests below).
+    pub fn describe(&self) -> String {
+        let mut line = self.to_string();
+        let mut cause = std::error::Error::source(self);
+        while let Some(next) = cause {
+            line.push_str(": ");
+            line.push_str(&next.to_string());
+            cause = next.source();
+        }
+        line
+    }
+}
+
 fn at_line(line: Option<usize>) -> String {
     line.map_or_else(String::new, |line| format!(" at line {line}"))
 }

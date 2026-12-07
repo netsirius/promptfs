@@ -116,6 +116,13 @@ impl Ruleset {
         &self.environment
     }
 
+    /// Every prompt deployed in this environment, in no particular order.
+    pub fn deployments(&self) -> impl Iterator<Item = (&str, &Deployment)> {
+        self.deployments
+            .iter()
+            .map(|(prompt, deployment)| (prompt.as_str(), deployment))
+    }
+
     pub fn deployment(&self, prompt: &str) -> Result<&Deployment, ResolveError> {
         self.deployments
             .get(prompt)
