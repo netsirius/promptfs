@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "promptfs"
 description = "Render Git-managed prompts in-process with the PromptFS core."
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = "MIT"
 dynamic = ["version"]
 # No required dependencies: OpenTelemetry is picked up when the application already has it.
