@@ -25,6 +25,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
 
       - name: cargo fmt
@@ -34,3 +35,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test
         run: cargo test --workspace --locked
+      # The core ships to the browser and to TypeScript as wasm. Building it here is what stops
+      # a dependency with I/O, threads or a C library from slipping in unnoticed (invariant 8).
+      - name: cargo build promptfs-core for wasm32
+        run: cargo build -p promptfs-core --target wasm32-unknown-unknown --locked

@@ -678,7 +678,7 @@ return to `Lenient`.
 
 ## D-030 · Routing hashes the prompt address and the key with FNV-1a, 64-bit
 
-**Date:** 2026-10-03 · **Status:** accepted · **Touches:** invariant 4, consumer contract
+**Date:** 2026-10-03 · **Status:** accepted; the reduction modulo `total_weight` is superseded by D-032 · **Touches:** invariant 4, consumer contract
 
 A deployment picks its target from `fnv1a_64(address ‖ 0x00 ‖ routing_key) % total_weight`,
 where `address` is `<namespace>/<name>`. Targets own consecutive slices of `0..total_weight` in
@@ -731,3 +731,173 @@ with no version skew at all — the author sees two entries and the router obeys
 
 **Would invalidate this:** repositories large enough that one team's typo blocking another team's
 rollout is real friction. The answer then is per-namespace files, not partial loading.
+
+---
+
+## D-032 · Routing reduces the hash to a fixed space of 10,000 buckets
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** invariant 4, consumer contract, D-030
+
+A key's bucket is `fnv1a_64(address ‖ 0x00 ‖ routing_key) % 10_000`. The weights only decide who
+owns each bucket: targets own consecutive slices of `0..10_000` in declaration order, each ending
+at `cumulative_weight * 10_000 / total_weight`, rounded down. A target with a positive weight too
+small to own one bucket fails the deployment (`BelowResolution`) instead of being silently never
+picked. The hash and its byte layout are unchanged from D-030.
+
+**Rejected:** D-030's reduction modulo `total_weight`. Also rejected: a larger space such as
+`2^32`, and keeping the modulo while requiring weights to sum to 100.
+
+**Why:** with the modulo, the point a key lands on depends on the total weight. An author who
+ramps a canary by rewriting `9:1` as `4:1` changes the total from 10 to 5, and almost every key
+moves — including keys that were already in the canary and now go back to stable. That is
+exactly what a canary ramp or a per-customer A/B cannot tolerate: a user who saw the new version
+sees the old one again, and an experiment's groups are reshuffled halfway through. With a fixed
+space a key's bucket never changes, so widening the canary's slice only moves keys into it.
+`ramping_a_canary_up_never_moves_a_key_back_to_stable` pins that property across rewritten
+totals. Requiring weights to sum to 100 would fix it too, but turns "weights need not sum to 100"
+into a breaking contract change and a parse error for files that are valid today. 10,000 buckets
+gives 0.01% resolution, which is finer than anyone splits traffic, and keeps the bucket readable
+as a percentage with two decimals; a larger space buys resolution nobody uses.
+
+Consequence: every key re-routes once when this ships, since its point is now taken modulo a
+different number. No wheel has been published yet, so nothing in the wild depends on D-030's
+points. After the first wheel this is frozen with the hash (D-008).
+
+**Would invalidate this:** a real need to split traffic below 0.01%, which would mean a new space
+behind a new bundle format version.
+
+---
+
+## D-033 · Inputs may be typed, optional or defaulted; model settings pass through as `config`
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** managed-repo contract, invariants 2 and 6, D-021, D-029
+
+`inputs:` keeps its list form — a bare name is a required input of any type — and also accepts a
+map of name to `type`, `description`, `optional` and `default`, read in file order. `type` is one
+of `string`, `number`, `integer`, `boolean`, `array`, `object`; an unknown one fails the file, and
+so does an input declared twice. At render, in declaration order: a supplied value of the wrong
+type fails with `InputWrongType` naming the input and the declared type; an absent input takes its
+default, is skipped when optional, and otherwise fails with `InputNotFound` as before. A null is of
+no type. `config:` is a map passed through as written and never read by PromptFS.
+
+**Rejected:** inferring inputs from the template — it cannot tell a required input from one the
+template guards with `is defined`, and it names no type. Full JSON Schema for inputs, as dotprompt's
+Picoschema or Prompty's property lists approach it — a much larger public surface to freeze in the
+first wheel, when six kinds cover what a prompt's variables are. Named model fields (`max_tokens`,
+`top_p`, `stop`) in `PromptMeta` — each one is a release of ours chasing a provider's API, which
+D-013 already refuses for request shapes.
+
+**Why:** D-029 left optional inputs as "an additive frontmatter field" for the day they were
+needed; agents and chat prompts need them now, along with defaults and types, and all three are
+additive under D-021 — every file valid before is valid and means the same. A type check turns "the
+caller passed a dict where the prompt expected a string" from a garbled prompt into an error that
+names the input, and it costs a kind comparison per declared input. The error carries the declared
+type and never the value's, because the value's type is still a fact about caller data
+(invariant 2). Defaults are converted to engine values once at compile time, so applying one on the
+render path is a merge, not a YAML conversion (invariant 6). An unknown `type` fails the file for
+the reason D-031 fails an unknown `strategy`: an older reader ignoring it would accept values the
+author meant to refuse.
+
+**Would invalidate this:** prompts needing nested shapes validated (an object with required keys).
+That is a `schema:` field beside `type`, additive, not a reason to replace `type`.
+
+---
+
+## D-034 · Bundles are ordered by the control ref's commit time, and an SDK never swaps backwards
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** consumer contract, invariants 1 and 4, D-008, D-028
+
+The bundle carries `from_commit_time`, the committer time of the control ref's commit in Unix
+seconds. An SDK swaps to a new bundle only when `(from_commit_time, from_commit)` is greater than
+the bundle it serves; otherwise it keeps serving what it has. A rollback is published as a new
+commit (`git revert`), which is newer by construction. A force-push of the control ref to an older
+commit is not a supported way to roll back: SDKs keep the newer bundle until a newer commit lands.
+
+**Rejected:** a sequence number assigned by the server — it is state outside Git, lost on restart and
+different per instance (D-001, invariant 1). The bundle's content hash — it identifies a version but
+cannot order two. Git ancestry — the SDK has no repository to ask, and a bundle cannot carry the
+history. Shipping no ordering in the first wheel and adding it later.
+
+**Why:** D-028 states the condition for ever running replicas: an SDK that refuses to swap to an
+older bundle, and since a published wheel cannot be upgraded (D-008), that refusal must ship in the
+first one. The same rule already protects a single instance: an SSE reconnect racing a fetch, or a
+build-time snapshot older than the live bundle, must not move an application back in time. The
+committer time is in the commit itself, so every instance and every `promptfs bundle` run computes
+the same value from Git alone. The SHA breaks ties between commits made in the same second. Clock
+skew between committers can misorder two commits seconds apart; the only consequence is that the
+later of them waits for the next commit, and a commit made from a skewed clock is the author's to fix.
+
+**Would invalidate this:** teams that roll back by force-pushing the control ref and cannot change
+that habit. The fix then is an explicit `rollback_of:` marker in the bundle, additive, not dropping
+the rule.
+
+---
+
+## D-035 · Chat roles are template functions, and caller data is stripped of their markers
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** prompt format, invariants 2, 3 and 6
+
+A body calls `{{ role("system") }}`, `{{ role("user") }}` or `{{ role("assistant") }}` to start a
+message, and `{{ history(turns) }}` to insert earlier turns, each `{role, content}`. The functions
+print a marker delimited by NUL bytes; after rendering, `render_messages` splits on the markers and
+`render` removes them. Text before the first role belongs to the user, so a prompt with no roles is
+one user message and every existing prompt renders as it did. A body that never contains the words
+`role` or `history` cannot call either function, so for it rendering skips all of this.
+
+When the body can call them, every NUL in the caller's variables is replaced by U+FFFD before the
+render, so no value the caller supplies can contain a marker: a user message can never promote
+itself to `system`. `history()` replaces NULs in the content it is given for the same reason. Errors
+from both functions name the accepted roles and never the value received (invariant 2).
+
+**Rejected:** a file per role (`system.md`, `user.md`) — one prompt becomes several files with one
+history, and a role cannot depend on an input. A `{% role %}…{% endrole %}` block tag — minijinja
+has no custom tags; it means forking the engine. Separator lines in the text (`### system`) — any
+caller value containing the separator forges a role, and escaping it changes what the model reads.
+Sanitizing on output in a formatter — macro output is a plain string when autoescape is off
+(invariant 3), so a role written inside a macro would be stripped as if the caller had sent it.
+Dotprompt's `{{role "system"}}` syntax as is — it is Handlebars, not Jinja; the function keeps its
+name and meaning.
+
+**Why:** every chat API, and MCP's prompts, take a list of messages, and a system prompt is where
+most of a prompt's instructions live. Without roles the SDK can only send one user message, and
+each caller rebuilds the list by hand around the rendered text, which is the drift the core exists
+to prevent. Functions keep the body plain Jinja: a role can sit in an `if`, a loop or a macro. The
+NUL byte is the one character a prompt has no use for, so replacing it in caller data changes
+nothing a model would read, and it costs one scan of the variables, only for prompts that use roles.
+
+**Would invalidate this:** providers needing message parts beyond text (images, tool calls) in the
+template. That is a richer `history()` entry and a `Message` with parts, additive; the marker scheme
+stays.
+
+---
+
+## D-036 · `check` and `render` are offline subcommands of the server binary
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-015, the binary's surface
+
+`promptfs-server check [DIR]` compiles every `prompts/**/*.prompt.md` in a working tree and parses
+`.promptfs/deployments.yaml` if present, printing each failure with its file and line and exiting 1.
+`promptfs-server render FILE [--vars-file PATH|-] [--messages]` renders one file and prints the body,
+or the chat messages as JSON. Both read the disk and hand the bytes to the core; neither touches Git
+or a server.
+
+Variables come only from a file or stdin, never from an argument: an argument lands in shell history
+and in `ps`, and render variables are caller data (invariant 2). Errors print the core's `Display`,
+which names the input and never its value.
+
+`check` does not verify that deployed refs contain the prompts they route to: those refs are not on
+disk. That belongs to the bundle build, which reads Git (task 7).
+
+**Rejected:** a separate `promptfs-cli` crate — D-015's argument holds: the binary is the artifact
+we ship, and these commands are a few hundred lines of std. `clap` — two subcommands and three flags
+do not pay for a dependency; it is the obvious move once `pull`, `bundle` and `serve` arrive.
+Variables as an inline `--vars '{...}'` argument, the usual CLI convenience, for the reason above.
+
+**Why:** an author needs to know a prompt compiles before pushing it, and CI needs the same answer
+on every pull request, before any server exists. Rendering locally through the core is also the
+cheapest way to see exactly what an SDK will send — the same code, by invariant 8.
+
+**Would invalidate this:** the binary's size or system dependencies (`libgit2`) becoming a cost for
+people who only want `check` in CI. Then the offline commands move to a small crate of their own,
+which is D-015's own invalidation condition.
+

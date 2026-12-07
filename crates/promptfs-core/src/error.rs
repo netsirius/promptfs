@@ -69,6 +69,15 @@ pub enum PromptError {
         input_name: String,
         prompt_path: String,
     },
+    /// A declared input supplied with a value of another type than its `type:`.
+    #[error("input {input_name} for prompt file {prompt_path} must be of type {expected}")]
+    InputWrongType {
+        /// The name and the declared type, never the value or its type: both describe the
+        /// caller's data, and the declaration is enough to fix the call (invariant 2).
+        input_name: String,
+        expected: &'static str,
+        prompt_path: String,
+    },
 }
 
 fn at_line(line: Option<usize>) -> String {
@@ -98,6 +107,11 @@ mod tests {
             // which is why this variant cannot leak.
             PromptError::InputNotFound {
                 input_name: INPUT_NAME.to_string(),
+                prompt_path: PROMPT_PATH.to_string(),
+            },
+            PromptError::InputWrongType {
+                input_name: INPUT_NAME.to_string(),
+                expected: "string",
                 prompt_path: PROMPT_PATH.to_string(),
             },
             PromptError::InvalidFormat {

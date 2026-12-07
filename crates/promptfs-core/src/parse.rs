@@ -122,7 +122,7 @@ mod tests {
         let (frontmatter, _) = split_frontmatter(CLASSIFIER).expect("the fixture is valid");
         let meta: PromptMeta = serde_yaml_ng::from_str(frontmatter).expect("valid frontmatter");
         assert_eq!(meta.name, "classifier");
-        assert_eq!(meta.inputs, ["user_input", "customer_tier"]);
+        assert!(meta.inputs.names().eq(["user_input", "customer_tier"]));
     }
 
     #[test]
