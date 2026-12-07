@@ -901,3 +901,61 @@ cheapest way to see exactly what an SDK will send — the same code, by invarian
 people who only want `check` in CI. Then the offline commands move to a small crate of their own,
 which is D-015's own invalidation condition.
 
+---
+
+## D-037 · The core builds the bundle from a read closure, and versions it with FNV-1a
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** consumer contract, invariants 6 and 8, D-006, D-007
+
+`build_bundle(ruleset, control_commit, read)` lives in `promptfs-core`. `read(git_ref, path)` is the
+caller's Git layer: it resolves the ref and returns the commit, the blob id and the file's text, or
+a one-line reason. The core compiles every target and writes a failure as the prompt's `error`, with
+file and line, so a bundle never carries a source that does not compile (D-007). `LoadedBundle` is
+the reverse: every target compiled once, every deployment's buckets computed once, and `resolve`
+borrowing everything so a render allocates nothing beyond its output (invariant 6).
+
+Each target carries `blob`, the Git object id of the prompt file. The bundle's `version` is
+`fnv1a64:<hex>` over every field, NUL-separated.
+
+**Rejected:** building the bundle in the server — `promptfs bundle` would need a second copy, and two
+builders drift (invariant 8 applied to the bundle). Passing pre-read sources in a map — the caller
+would have to know which refs and paths a ruleset needs, which is the core's knowledge. A SHA-256
+version — it adds a hashing crate to every customer process for an ETag; nothing trusts the value,
+it only has to change when the content does, and FNV-1a already ships here for routing. Deriving the
+version from `from_commit` alone — a moved target ref changes the content without changing the
+control commit.
+
+**Why:** the CLI (serverless mode) and the server must produce byte-identical bundles from the same
+Git state, and an SDK must load either. The blob id is free when reading Git and is the only stable
+identity of a prompt's *content*: two refs with the same file share it, which lets telemetry compare
+prompts instead of commits (D-038).
+
+**Would invalidate this:** a bundle that must be verified by a party that does not trust the server.
+That is a signature field, additive; the ETag stays.
+
+---
+
+## D-038 · Telemetry attribute names are `promptfs.*` and part of the contract
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** invariants 2 and 4, consumer contract
+
+`promptfs_core::telemetry` names the attributes an SDK puts on the caller's current span:
+`promptfs.prompt`, `promptfs.environment`, `promptfs.ref`, `promptfs.commit`, `promptfs.source_oid`,
+`promptfs.bundle`, and `promptfs.experiment` once experiments exist. `Resolved::attributes()` returns
+them with borrowed values. Render variables, rendered text and the routing key never have an
+attribute (invariant 2).
+
+**Rejected:** OpenTelemetry GenAI names — the conventions are still in development and define no
+prompt-version attribute; we will also emit theirs if they add one. Langfuse's
+`langfuse.observation.prompt.*` as the primary names — vendor-specific, and its version is an integer
+we do not have; an adapter can write them. Leaving names to each SDK — two SDKs would spell them
+differently and no dashboard would work across them.
+
+**Why:** invariant 4 says a render must be attributable to a prompt version; attributes on the span
+the caller's own instrumentation creates are how that reaches every backend without PromptFS storing
+anything (D-001) or proxying model calls (D-012). Once a customer builds an alert on
+`promptfs.commit`, the name cannot change, so it is fixed before the first wheel (D-008).
+
+**Would invalidate this:** OpenTelemetry standardising prompt attributes. Then both are emitted for a
+major version and ours are deprecated, never silently dropped.
+
