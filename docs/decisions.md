@@ -1288,3 +1288,64 @@ need the author's provider secrets in CI.
 
 **Would invalidate this:** GitHub rendering prompt diffs natively, or the managed-repo contract
 gaining a non-eval place for sample inputs.
+
+---
+
+## D-046 · `promptfs import`: dotprompt, Prompty and Langfuse, faithful or refused
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-033, D-035, D-040, D-045
+
+`promptfs import dotprompt|prompty|langfuse FILE... [--namespace NS] [--out DIR] [--force]` writes
+each source prompt as `prompts/<NS>/<name>.prompt.md`. Every result is compiled by the core before
+it is written, and an existing file is kept unless `--force`.
+
+**Faithful or refused.** An import either renders what the source rendered, or it fails and names
+the construct and its line. Nothing is translated "approximately", because an approximate prompt is
+found in production. The tests render each imported prompt with the core and compare messages.
+
+- **dotprompt.** The Handlebars body becomes Jinja:
+  - interpolation, `#if` / `#unless` / `#each` with `else`, and `ifEquals` / `unlessEquals`;
+  - `this`, `@index`, `@first`, `@last`, and `@key`, which rewrites the loop over `|items`;
+  - `@root`, whitespace control `~`, comments, and `\{{` escapes;
+  - `{{role "…"}}`, with `model` mapped to `assistant`, and `{{history}}` as `history(messages)`.
+
+  Inside `#each`, a bare name that is not a declared input is read as the item's field, which is
+  how Handlebars resolves it. Picoschema and JSON-Schema inputs become D-033 inputs. An enum
+  becomes `string`, with its values listed in the description. `input.default` becomes defaults,
+  and `config.temperature` becomes `temperature`. The other `config` keys are kept as `config`.
+  `output`, `tools`, `metadata` and namespaced keys are kept as `x-dotprompt-*` (D-040).
+
+  Refused: partials, `#with`, `json`, `media`, `section` and custom helpers.
+- **Prompty.** Both layouts are read. The model comes from `model.id` or
+  `model.configuration.{name, azure_deployment}`, and `model.options` / `model.parameters` become
+  `temperature` and `config`. `inputs` is read as a map or as a list. `system:` / `user:` /
+  `assistant:` lines become `role()`, and `developer:` becomes `system`. A `thread` input becomes
+  `history()`. `sample` and per-input samples become an `.eval.yaml` case with no assertions, so
+  `diff` shows the render (D-045).
+
+  Connection settings are dropped with a note, because a key may be written inline (invariant 2).
+  Mustache bodies go through the Handlebars converter. `tool:` and `function:` messages are
+  refused.
+- **Langfuse.** The input is the API's prompt object, a list of them, or a `{data: [...]}` page.
+  `{{var}}` becomes a string input. Chat messages become `role()`, and a placeholder becomes
+  `history(<name>)` with an array input. Every other brace sequence is escaped, because Langfuse
+  prints it as written. A folder name (`a/b/name`) becomes the namespace. `config.model` and
+  `config.temperature` become fields. Labels, tags and the version are kept as `x-langfuse-*`.
+
+An input named `role` or `history` would hide the template function. A placeholder or thread with
+that name is renamed `chat_<name>`, with a note. A declared input with that name is refused.
+
+**Rejected:**
+- *Importing into a second template engine.* That would be a second render implementation
+  (invariant 8). The body is converted once, at import, into the one engine.
+- *Adding `tojson` to the core to translate `{{json x}}`.* Core features are public template
+  surface (D-018). It is the first candidate if importers ask for it.
+- *An OpenAI importer.* OpenAI's stored prompts are not a file format with a stable export. It is
+  revisited when one exists.
+
+**Why:** the cheapest adoption path is "bring the prompts you already have". The three formats
+cover the file-based tools we compete with (dotprompt, Prompty) and the most used hosted registry
+(Langfuse).
+
+**Would invalidate this:** a format adding control flow that has no Jinja equivalent. Then that
+construct joins the refused list, by name.

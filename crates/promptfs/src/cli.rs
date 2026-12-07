@@ -60,6 +60,14 @@ loads, and every command but `serve` runs offline against a checkout.
       prompts/ counts as empty. Exits 1 if a head prompt does not compile or a
       case that passed on the base fails on the head.
 
+  promptfs import dotprompt|prompty|langfuse FILE... [--namespace NS]
+                  [--out DIR] [--force]
+      Convert prompts written for dotprompt (.prompt), Prompty (.prompty) or
+      exported from Langfuse (JSON) into prompts/<NS>/<name>.prompt.md under
+      DIR (default: .). Every result is compiled before it is written; what
+      cannot be converted faithfully is refused by name and line. Prompty
+      samples become an .eval.yaml beside the prompt.
+
   promptfs serve
       The optional server: REST and MCP for clients with no SDK, live reload
       over webhook and SSE, the Alertmanager webhook. Not built yet.
@@ -101,6 +109,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         Some("eval") => return crate::eval::run(&args[1..], out, err),
         Some("bundle") => return crate::bundle::run(&args[1..], out, err),
         Some("diff") => return crate::diff::run(&args[1..], out, err),
+        Some("import") => return crate::import::run(&args[1..], out, err),
         Some("serve") => return serve(err),
         None | Some("-h" | "--help" | "help") => {
             let _ = out.write_all(USAGE.as_bytes());
