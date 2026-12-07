@@ -6,6 +6,7 @@
 //! Neither needs Git or a running server. They live on this binary rather than in a fourth
 //! crate for the reason `pull` does (D-015): the binary is the one artifact we distribute.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -105,14 +106,31 @@ fn check(args: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
     files.sort();
 
     let mut problems = Vec::new();
+    let mut warnings = Vec::new();
+    // Address → the address that supersedes it (D-040).
+    let mut superseded = BTreeMap::new();
+    let addresses: BTreeSet<String> = files
+        .iter()
+        .filter_map(|file| address_of(&repo_path(&root, file)))
+        .collect();
     for file in &files {
         let path = repo_path(&root, file);
         match read_utf8(file) {
-            Ok(source) => {
-                if let Err(error) = CompiledPrompt::compile(&path, &source) {
-                    problems.push(chain(&error));
+            Ok(source) => match CompiledPrompt::compile(&path, &source) {
+                Ok(prompt) => {
+                    if let (Some(address), Some(successor)) =
+                        (address_of(&path), prompt.meta().superseded_by.clone())
+                    {
+                        if !addresses.contains(&successor) {
+                            problems.push(format!(
+                                "prompt file {path}: superseded_by names {successor}, which has no prompt file"
+                            ));
+                        }
+                        superseded.insert(address, successor);
+                    }
                 }
-            }
+                Err(error) => problems.push(chain(&error)),
+            },
             Err(message) => problems.push(format!("prompt file {path}: {message}")),
         }
     }
@@ -122,15 +140,31 @@ fn check(args: &[String], out: &mut dyn Write) -> Result<i32, Failure> {
     if deployments.is_file() {
         checked_deployments = true;
         match read_utf8(&deployments) {
-            Ok(source) => {
-                if let Err(error) = Deployments::parse(&source) {
-                    problems.push(chain(&error));
+            Ok(source) => match Deployments::parse(&source) {
+                Ok(deployments) => {
+                    for ruleset in deployments.rulesets() {
+                        let mut deployed: Vec<_> =
+                            ruleset.deployments().map(|(address, _)| address).collect();
+                        deployed.sort_unstable();
+                        for address in deployed {
+                            if let Some(successor) = superseded.get(address) {
+                                warnings.push(format!(
+                                        "warning: {address} is superseded by {successor} but still deployed in {}",
+                                        ruleset.environment()
+                                    ));
+                            }
+                        }
+                    }
                 }
-            }
+                Err(error) => problems.push(chain(&error)),
+            },
             Err(message) => problems.push(format!("{DEPLOYMENTS_PATH}: {message}")),
         }
     }
 
+    for warning in &warnings {
+        writeln!(out, "{warning}")?;
+    }
     if problems.is_empty() {
         let mut summary = format!("ok: {} prompt(s)", files.len());
         if checked_deployments {
@@ -162,6 +196,13 @@ pub(crate) fn collect_files(dir: &Path, suffix: &str, files: &mut Vec<PathBuf>) 
         }
     }
     Ok(())
+}
+
+/// `prompts/support/classifier.prompt.md` → `support/classifier`.
+fn address_of(path: &str) -> Option<String> {
+    path.strip_prefix("prompts/")?
+        .strip_suffix(PROMPT_SUFFIX)
+        .map(str::to_string)
 }
 
 /// The path the server would name this file by: relative to the repository root, with `/`.
@@ -366,6 +407,40 @@ Be brief.
         assert!(lines[0].starts_with("prompt file prompts/support/a.prompt.md"));
         assert!(lines[0].contains("line 4"), "{}", lines[0]);
         assert!(lines[1].starts_with("prompt file prompts/support/b.prompt.md"));
+    }
+
+    #[test]
+    fn check_warns_while_a_superseded_prompt_is_deployed() {
+        let repo = Repo::new();
+        repo.write(
+            "prompts/support/classifier.prompt.md",
+            "---\nname: classifier\nsuperseded_by: support/router\nx-acme-owner: team-support\n---\nhi\n",
+        )
+        .write("prompts/support/router.prompt.md", "---\nname: router\n---\nhi\n")
+        .write(
+            DEPLOYMENTS_PATH,
+            "deployments:\n  support/classifier:\n    environments:\n      production:\n        targets:\n          - { ref: heads/main, weight: 1 }\n",
+        );
+        let (code, out, err) = cli(&["check", &repo.path("")], "");
+        assert_eq!(code, OK, "{err}");
+        assert!(
+            out.starts_with(
+                "warning: support/classifier is superseded by support/router but still deployed in production\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn check_fails_a_successor_with_no_prompt_file() {
+        let repo = Repo::new();
+        repo.write(
+            "prompts/support/classifier.prompt.md",
+            "---\nname: classifier\nsuperseded_by: support/gone\n---\nhi\n",
+        );
+        let (code, _, err) = cli(&["check", &repo.path("")], "");
+        assert_eq!(code, INVALID);
+        assert!(err.contains("superseded_by names support/gone"), "{err}");
     }
 
     #[test]

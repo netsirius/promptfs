@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/promptfs-core", "crates/promptfs-server"]
+members = ["crates/promptfs-core", "crates/promptfs-server", "crates/promptfs-py"]
 resolver = "3"
 
 [workspace.package]

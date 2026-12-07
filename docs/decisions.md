@@ -901,6 +901,137 @@ cheapest way to see exactly what an SDK will send — the same code, by invarian
 people who only want `check` in CI. Then the offline commands move to a small crate of their own,
 which is D-015's own invalidation condition.
 
+---
+
+## D-037 · The core builds the bundle from a read closure, and versions it with FNV-1a
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** consumer contract, invariants 6 and 8, D-006, D-007
+
+`build_bundle(ruleset, control_commit, read)` lives in `promptfs-core`. `read(git_ref, path)` is the
+caller's Git layer: it resolves the ref and returns the commit, the blob id and the file's text, or
+a one-line reason. The core compiles every target and writes a failure as the prompt's `error`, with
+file and line, so a bundle never carries a source that does not compile (D-007). `LoadedBundle` is
+the reverse: every target compiled once, every deployment's buckets computed once, and `resolve`
+borrowing everything so a render allocates nothing beyond its output (invariant 6).
+
+Each target carries `blob`, the Git object id of the prompt file. The bundle's `version` is
+`fnv1a64:<hex>` over every field, NUL-separated.
+
+**Rejected:** building the bundle in the server — `promptfs bundle` would need a second copy, and two
+builders drift (invariant 8 applied to the bundle). Passing pre-read sources in a map — the caller
+would have to know which refs and paths a ruleset needs, which is the core's knowledge. A SHA-256
+version — it adds a hashing crate to every customer process for an ETag; nothing trusts the value,
+it only has to change when the content does, and FNV-1a already ships here for routing. Deriving the
+version from `from_commit` alone — a moved target ref changes the content without changing the
+control commit.
+
+**Why:** the CLI (serverless mode) and the server must produce byte-identical bundles from the same
+Git state, and an SDK must load either. The blob id is free when reading Git and is the only stable
+identity of a prompt's *content*: two refs with the same file share it, which lets telemetry compare
+prompts instead of commits (D-038).
+
+**Would invalidate this:** a bundle that must be verified by a party that does not trust the server.
+That is a signature field, additive; the ETag stays.
+
+---
+
+## D-038 · Telemetry attribute names are `promptfs.*` and part of the contract
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** invariants 2 and 4, consumer contract
+
+`promptfs_core::telemetry` names the attributes an SDK puts on the caller's current span:
+`promptfs.prompt`, `promptfs.environment`, `promptfs.ref`, `promptfs.commit`, `promptfs.source_oid`,
+`promptfs.bundle`, and `promptfs.experiment` once experiments exist. `Resolved::attributes()` returns
+them with borrowed values. Render variables, rendered text and the routing key never have an
+attribute (invariant 2).
+
+**Rejected:** OpenTelemetry GenAI names — the conventions are still in development and define no
+prompt-version attribute; we will also emit theirs if they add one. Langfuse's
+`langfuse.observation.prompt.*` as the primary names — vendor-specific, and its version is an integer
+we do not have; an adapter can write them. Leaving names to each SDK — two SDKs would spell them
+differently and no dashboard would work across them.
+
+**Why:** invariant 4 says a render must be attributable to a prompt version; attributes on the span
+the caller's own instrumentation creates are how that reaches every backend without PromptFS storing
+anything (D-001) or proxying model calls (D-012). Once a customer builds an alert on
+`promptfs.commit`, the name cannot change, so it is fixed before the first wheel (D-008).
+
+**Would invalidate this:** OpenTelemetry standardising prompt attributes. Then both are emitted for a
+major version and ours are deprecated, never silently dropped.
+
+---
+
+## D-039 · The Python SDK is a thin pyo3 module plus plain Python
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-004, D-010, D-011, D-038, invariants 2, 4 and 8
+
+`crates/promptfs-py` builds `promptfs._core`: a `Bundle` that parses bundle JSON, loads it through
+`LoadedBundle` and renders with the GIL released. Everything else is Python in `sdks/python`: the
+`Client` (reads the bundle once at construction, swaps a newer one in with `load`/`reload`, never an
+older one), the routing key (explicit, then the OpenTelemetry trace id, then a context variable, then
+a random key with one warning), and telemetry. Variables cross into Rust as JSON.
+
+Telemetry uses the OpenTelemetry *API* only, imported if present, and never configures an exporter.
+With a recording span it sets the `promptfs.*` attributes (D-038), adds a `promptfs.exposure` event,
+and `Client.feedback` adds a GenAI `gen_ai.evaluation.result` event. `PROMPTFS_TELEMETRY=off` and
+`PROMPTFS_EXPOSURE_EVENTS=off` switch them off; `span_attributes=` and `on_render` extend them.
+Telemetry and listeners swallow their own errors: neither can fail a render.
+
+The wheel targets abi3 from CPython 3.10: the oldest version the CI runners still install, so the
+oldest we can test. A floor we do not test is a promise we cannot keep.
+
+**Rejected:** the client in Rust — the routing key and telemetry need the interpreter's own
+`contextvars` and `opentelemetry`, which Rust would reach only through Python calls anyway. A hard
+dependency on `opentelemetry-api` — the SDK must install into applications that do not use it.
+Converting dicts to Rust values directly (`pythonize`) — a dependency to save microseconds nobody has
+measured; marked `ponytail:` where the JSON crossing happens.
+
+**Why:** the boundary keeps invariant 8 structural — Python never renders — while the parts that are
+about Python stay idiomatic and testable with pytest. Telemetry on by default with nothing to
+configure is what makes invariant 4's attribution reach the customer's backend in practice.
+
+**Would invalidate this:** a profile showing the JSON crossing matters next to a model call. Then the
+module takes a dict; the Python API does not change.
+
+---
+
+## D-040 · Living beside the Open Knowledge Format: shared conventions now, `knowledge()` later
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** managed-repo contract, D-021, D-008
+
+OKF (Open Knowledge Format, v0.3) describes knowledge for agents as Markdown files with YAML
+frontmatter, the same shape as a prompt file. Three parts, each in the version where it belongs:
+
+1. **Shared conventions — v0.1, before the first wheel.**
+   - `superseded_by: <namespace>/<name>` in a prompt's frontmatter marks it as replaced, with OKF's
+     meaning. It is informational: routing still follows `deployments.yaml`. `check` fails when the
+     successor has no prompt file and warns while a superseded prompt is still deployed.
+   - Keys of the form `x-<producer>-<name>` are reserved for producers. PromptFS never defines one,
+     already accepts them (D-021), and any tool of ours that rewrites a frontmatter — Studio — keeps
+     them as written.
+2. **Coexistence — v0.1, no code.** A prompt file has no `type` key, so an OKF consumer reading the same
+   repository skips it, and PromptFS reads only `*.prompt.md` under `prompts/`, so OKF files never
+   reach the compiler. Prompt files must not gain a `type` key: it would make OKF consumers ingest
+   templates as knowledge.
+3. **`{{ knowledge("path/concept") }}` — v0.4.** A template function that inserts an OKF concept's body,
+   read from the same commit as the prompt and shipped in the bundle, optionally restricted to a trust
+   tier (`human-reviewed`). Additive to the bundle format, so it does not need to exist before the first
+   wheel.
+
+**Rejected:** declaring prompts as an OKF type now — OKF is pre-1.0 and its minor versions may still
+break, and our contract freezes at the first wheel (D-008). Shipping `knowledge()` in v0.1 — it adds a
+second kind of file to the bundle before the first one is stable, and nothing in the contract has to
+change to add it later. Our own deprecation key (`deprecated: true`) — a second spelling of what OKF
+already names.
+
+**Why:** prompts and knowledge will live in the same repositories, and agent tooling increasingly reads
+OKF. Sharing its two cheap conventions now costs nothing and avoids a rename later; the integration
+that injects knowledge into prompts is where the value is, and it is additive.
+
+**Would invalidate this:** OKF changing the meaning of `superseded_by` or the `x-` rule before 1.0. Then
+ours keeps its meaning, documented as diverging.
+
+---
 
 ## D-041 · `eval` runs promptfoo-shaped cases offline; a model is reached only through the author's command under `--live`
 

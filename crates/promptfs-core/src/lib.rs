@@ -12,6 +12,7 @@
 //!   repository.
 //! - **The minijinja `Environment` is built here, once**, autoescape explicitly off.
 
+pub mod bundle;
 pub mod compile;
 pub mod deployments;
 pub mod error;
@@ -19,10 +20,15 @@ pub mod message;
 pub mod meta;
 pub mod parse;
 pub mod route;
+pub mod telemetry;
 
 #[cfg(test)]
 mod fixtures;
 
+pub use bundle::{
+    BUNDLE_FORMAT, Bundle, BundlePrompt, BundleTarget, ControlCommit, LoadedBundle, Resolved,
+    SourceAt, build_bundle, prompt_path,
+};
 pub use compile::CompiledPrompt;
 pub use deployments::{DEPLOYMENTS_PATH, Deployments, DeploymentsError, ResolveError, Ruleset};
 pub use error::PromptError;

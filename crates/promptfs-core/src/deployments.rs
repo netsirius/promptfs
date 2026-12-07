@@ -86,6 +86,11 @@ impl Deployments {
         Ok(Self { environments })
     }
 
+    /// Every environment the file names, in name order.
+    pub fn rulesets(&self) -> impl Iterator<Item = &Ruleset> {
+        self.environments.values()
+    }
+
     pub fn ruleset(&self, environment: &str) -> Result<&Ruleset, ResolveError> {
         self.environments
             .get(environment)
@@ -114,6 +119,13 @@ impl Ruleset {
 
     pub fn environment(&self) -> &str {
         &self.environment
+    }
+
+    /// Every prompt deployed in this environment, in no particular order.
+    pub fn deployments(&self) -> impl Iterator<Item = (&str, &Deployment)> {
+        self.deployments
+            .iter()
+            .map(|(prompt, deployment)| (prompt.as_str(), deployment))
     }
 
     pub fn deployment(&self, prompt: &str) -> Result<&Deployment, ResolveError> {
