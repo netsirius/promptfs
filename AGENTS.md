@@ -47,12 +47,13 @@ These words are overloaded and the overloading is load-bearing. Use them precise
 
 ## Status
 
-**Current phase: 1, in progress.** `promptfs-core` parses frontmatter into `PromptMeta`,
-compiles a prompt once into a `CompiledPrompt` (autoescape off) and renders it, failing on a
-missing input by name (D-029). `Deployments::parse` reads `deployments.yaml` into one
-`Ruleset` per environment (D-031), and a ruleset resolves a prompt and routing key to a
-target, stably and by weight (D-030). `promptfs-server` is still a placeholder `main`: no
-`git2`, no `axum`.
+**Current phase: 1, in progress.** `promptfs-core` parses frontmatter into `PromptMeta`
+with typed, optional and defaulted inputs (D-033), compiles a prompt once into a
+`CompiledPrompt` (autoescape off) and renders it, as a body or as chat messages (D-035),
+failing on a missing input by name (D-029). `Deployments::parse` reads `deployments.yaml` into
+one `Ruleset` per environment (D-031), and a ruleset resolves a prompt and routing key to a
+target, stably and by weight (D-030, D-032). `promptfs-server` has the offline `check` and
+`render` subcommands (D-036) and nothing else yet: no `git2`, no `axum`.
 Everything else below is decided but not built — this file records decisions already made
 so agents don't re-litigate them. Full spec, pipelines and rationale:
 [`docs/architecture.md`](docs/architecture.md) — read it on demand, not by default.
