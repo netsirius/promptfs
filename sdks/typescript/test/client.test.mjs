@@ -258,3 +258,31 @@ describe("telemetry", () => {
     c.render("support/classifier", { user_input: "x" }, { routingKey: "k" });
   });
 });
+
+describe("adapters", () => {
+  test("OpenAI arguments carry the prompt's settings and messages", () => {
+    const c = client();
+    const p = c.renderMessages("support/classifier", { user_input: "Refund?" }, { routingKey: stableKey(c) });
+    const args = promptfs.openAIChatArgs(p);
+    assert.deepEqual(args, {
+      max_tokens: 64,
+      model: "gpt-4o-mini",
+      temperature: 0.1,
+      messages: [
+        { role: "system", content: "Classify." },
+        { role: "user", content: "Refund?" },
+      ],
+    });
+    assert.equal(promptfs.openAIChatArgs(p, { temperature: 0 }).temperature, 0);
+    assert.deepEqual(promptfs.openAIResponsesArgs(p).input, args.messages);
+  });
+
+  test("a body is one user message, and the AI SDK gets messages and temperature", () => {
+    const c = client();
+    const p = c.render("support/classifier", { user_input: "Refund?" }, { routingKey: stableKey(c) });
+    assert.deepEqual(promptfs.aiSdkArgs(p), {
+      messages: [{ role: "user", content: "Classify.Refund?" }],
+      temperature: 0.1,
+    });
+  });
+});

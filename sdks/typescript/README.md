@@ -74,6 +74,22 @@ Every error is a `PromptFSError`. A message names the prompt or the missing inpu
 | `PromptBroken` | The prompt failed to compile when the bundle was built. Others still render |
 | `RenderFailed` | A missing or mistyped input, or a template error |
 
+## With your model SDK
+
+The adapters return plain objects, so the package depends on no model SDK.
+
+```ts
+import { aiSdkArgs, openAIChatArgs, openAIResponsesArgs } from "promptfs";
+
+const p = client.renderMessages("support/classifier", { user_input: msg });
+
+await openai.chat.completions.create(openAIChatArgs(p));      // model, temperature, config, messages
+await openai.responses.create(openAIResponsesArgs(p));        // the same, with messages as `input`
+await generateText({ model: openai(p.model!), ...aiSdkArgs(p) }); // Vercel AI SDK
+```
+
+A setting you pass wins over the prompt: `openAIChatArgs(p, { temperature: 0 })`.
+
 ## Updating the bundle
 
 `client.load(bytes)` swaps in a newer bundle and returns `true`; an older or equal one is refused

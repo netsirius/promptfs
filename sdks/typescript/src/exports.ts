@@ -15,4 +15,11 @@ export {
   type Role,
   type Variables,
 } from "./client.js";
+export {
+  aiSdkArgs,
+  messagesOf,
+  openAIChatArgs,
+  openAIMessages,
+  openAIResponsesArgs,
+} from "./adapters.js";
 export type { Attributes, AttributeValue, SpanLike, TraceApi } from "./telemetry.js";

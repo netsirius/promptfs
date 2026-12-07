@@ -5,6 +5,7 @@ build-backend = "maturin"
 [project]
 name = "promptfs"
 description = "Render Git-managed prompts in-process with the PromptFS core."
+readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 dynamic = ["version"]
@@ -13,7 +14,17 @@ dependencies = []
 
 [project.optional-dependencies]
 otel = ["opentelemetry-api>=1.20"]
-test = ["pytest>=8", "opentelemetry-api>=1.20", "opentelemetry-sdk>=1.20"]
+# Framework adapters: modules of this package, each importing its framework only when imported
+# itself (D-047). `promptfs.openai` needs no extra: it returns plain dicts.
+langchain = ["langchain-core>=0.3"]
+llamaindex = ["llama-index-core>=0.12"]
+test = [
+    "pytest>=8",
+    "opentelemetry-api>=1.20",
+    "opentelemetry-sdk>=1.20",
+    "langchain-core>=0.3",
+    "llama-index-core>=0.12",
+]
 
 [tool.maturin]
 manifest-path = "../../crates/promptfs-py/Cargo.toml"

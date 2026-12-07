@@ -173,7 +173,7 @@ tested; the optional server is designed but not yet built. Every milestone ships
 | **v0.1 · Foundations** | Prompt format v1 (typed inputs, chat roles, config), weighted router with fixed buckets, `deployments.yaml`, the `promptfs` CLI (`check`, `render`, `bundle`), core built for wasm | Core and CLI done · Git ref resolution in progress |
 | **v0.2 · Server** | Reads from bare Git repos, webhook-driven refresh, bundle distribution over SSE, cache, metrics and health checks | Planned |
 | **v0.3 · Adoption** | Python SDK, MCP server, OpenTelemetry attribution, `eval.yaml` runner and a GitHub Action for pull requests, importers from other formats | Built except the MCP server |
-| **v0.4 · Expansion** | TypeScript SDK on wasm, framework adapters, Studio UI with live preview, shared partials, rollback and promote from alerts, bundles on a CDN | TypeScript SDK, `rollback` and `promote` built |
+| **v0.4 · Expansion** | TypeScript SDK on wasm, framework adapters, Studio UI with live preview, shared partials, rollback and promote from alerts, bundles on a CDN | TypeScript SDK, adapters (OpenAI, LangChain, LlamaIndex, Vercel AI SDK), `rollback` and `promote` built |
 
 Progress is tracked in the [milestones](https://github.com/netsirius/promptfs/milestones).
 

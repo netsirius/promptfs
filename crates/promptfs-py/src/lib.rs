@@ -119,7 +119,12 @@ impl Bundle {
             }
         }
         result.set_item("model", meta.model.as_deref())?;
-        result.set_item("temperature", meta.temperature)?;
+        // Widening f32 to a Python float turns 0.1 into 0.10000000149011612; the shortest decimal
+        // that round-trips is what the author wrote, and what the TypeScript SDK reports.
+        let temperature = meta
+            .temperature
+            .map(|t| t.to_string().parse::<f64>().unwrap_or(f64::from(t)));
+        result.set_item("temperature", temperature)?;
         result.set_item(
             "config_json",
             serde_json::to_string(&meta.config).unwrap_or_else(|_| "{}".to_string()),
