@@ -49,9 +49,10 @@ These words are overloaded and the overloading is load-bearing. Use them precise
 
 **Current phase: 1, in progress.** `promptfs-core` parses frontmatter into `PromptMeta`,
 compiles a prompt once into a `CompiledPrompt` (autoescape off) and renders it, failing on a
-missing input by name (D-029). `Deployment::pick` routes a key to a target, stably and by
-weight (D-030); the `Ruleset` above it and `deployments.yaml` deserialization are not built
-yet. `promptfs-server` is still a placeholder `main`: no `git2`, no `axum`.
+missing input by name (D-029). `Deployments::parse` reads `deployments.yaml` into one
+`Ruleset` per environment (D-031), and a ruleset resolves a prompt and routing key to a
+target, stably and by weight (D-030). `promptfs-server` is still a placeholder `main`: no
+`git2`, no `axum`.
 Everything else below is decided but not built — this file records decisions already made
 so agents don't re-litigate them. Full spec, pipelines and rationale:
 [`docs/architecture.md`](docs/architecture.md) — read it on demand, not by default.
