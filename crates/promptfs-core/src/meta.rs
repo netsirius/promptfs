@@ -42,6 +42,12 @@ pub struct PromptMeta {
     /// Written as a list of names or as a map of name to [`InputSpec`]; see D-033.
     #[serde(default)]
     pub inputs: Inputs,
+
+    /// The address (`<namespace>/<name>`) of the prompt that replaces this one. Informational:
+    /// routing still follows `deployments.yaml`, and `check` warns while a superseded prompt
+    /// is deployed. The key and its meaning follow OKF's `superseded_by`. See D-040.
+    #[serde(default)]
+    pub superseded_by: Option<String>,
 }
 
 /// The declared inputs, in the order the author wrote them: the first missing one is the one
