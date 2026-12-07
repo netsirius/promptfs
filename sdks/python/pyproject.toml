@@ -1,0 +1,22 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "promptfs"
+description = "Render Git-managed prompts in-process with the PromptFS core."
+requires-python = ">=3.9"
+license = "MIT"
+dynamic = ["version"]
+# No required dependencies: OpenTelemetry is picked up when the application already has it.
+dependencies = []
+
+[project.optional-dependencies]
+otel = ["opentelemetry-api>=1.20"]
+test = ["pytest>=8", "opentelemetry-api>=1.20", "opentelemetry-sdk>=1.20"]
+
+[tool.maturin]
+manifest-path = "../../crates/promptfs-py/Cargo.toml"
+python-source = "src"
+module-name = "promptfs._core"
+features = ["extension-module"]

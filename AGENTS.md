@@ -216,6 +216,9 @@ cargo run -p promptfs-server      # dev server — placeholder until the render 
 cargo run -p promptfs-server -- check DIR                    # compile every prompt (D-036)
 cargo run -p promptfs-server -- render FILE --vars-file v.json [--messages]
 
+cd sdks/python && python -m venv .venv && .venv/bin/pip install maturin \
+  && .venv/bin/maturin develop --extras test && .venv/bin/python -m pytest -q tests   # D-039
+
 cd studio && npm run dev          # phase 3: Studio dev server (proxies to :8080)
 cd studio && npm run build        # phase 3: produces studio/dist/, consumed by rust-embed
 ```
