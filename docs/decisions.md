@@ -295,7 +295,7 @@ one language and not the other, which is worse than not shipping the second yet.
 
 ## D-015 · `promptfs pull` is a subcommand, not a fourth crate
 
-**Date:** 2026-08-25 · **Status:** accepted
+**Date:** 2026-08-25 · **Status:** accepted; the binary is renamed `promptfs` by D-044
 
 The build-time snapshot tool lives on the existing `promptfs-server` binary, in HTTP client
 mode.
@@ -1201,3 +1201,44 @@ one set of docs and one mental model across languages.
 
 **Would invalidate this:** a profile showing the JSON crossing matters next to a model call, or a
 runtime the `web` target cannot load. Then the module changes; the TypeScript API does not.
+
+---
+
+## D-044 · One binary, `promptfs`; no server by default, and `serve` is optional
+
+**Date:** 2026-12-07 · **Status:** accepted · **Supersedes:** D-015's choice of binary ·
+**Touches:** D-036, D-037, invariant 5, architecture §5.1
+
+The crate `promptfs-server` is now `promptfs`, and its binary is `promptfs`. Every command lives
+on it — `check`, `render`, `eval`, `bundle`, `rollback`, `promote` — and the server is one more
+subcommand, `promptfs serve`, behind a default-on cargo feature `server`. `axum`, `tokio` and
+`moka` land behind that feature, so `--no-default-features` builds a CLI with no HTTP stack.
+
+**No server is the default way to run.** Git is the store. `promptfs bundle --env <env>` opens
+the repository (bare or not) through `git2`, reads `deployments.yaml` at the control ref and each
+active target's prompt at its own ref, and writes the bundle with the core's `build_bundle`
+(D-037) — the same bytes `GET /v1/bundle` will serve. CI writes it next to the app or publishes it;
+the SDK loads it (`Client.fromFile` / the Python equivalent) and routes and renders in-process. A
+broken prompt still ships as an error entry (D-007) and the command exits 1, so a deploy job stops
+instead of shipping it unnoticed.
+
+**The server adds only what a file cannot do:** REST and MCP for clients with no SDK, live reload
+(webhook → rebuild → SSE, invariant 5), and the Alertmanager webhook behind `rollback`. Without it a
+new bundle reaches an app with the app's next deploy, and invariant 5 does not apply.
+
+**Rejected:**
+- *Keeping `promptfs-server` as the name.* The name told users a server was required, and the
+  commands they run most never touch one.
+- *A separate `promptfs-cli` crate and binary.* Two artifacts to install and version for one code
+  base; the feature flag gives the lean build without a second binary.
+- *Making `promptfs pull` (fetch from a running server) the build-time path.* It needs the server
+  the default mode does not have. `pull` stays for teams that run one.
+- *SDKs reading the Git repository directly at runtime.* Links `libgit2` into every app process —
+  the cost the core's dependency boundary exists to avoid — and needs Git credentials there.
+
+**Why:** the user's mental model is right: without a backend there is no server, and Git is the
+database. A product that is "a prompt manager with no database" should not need a long-running
+process to serve a file.
+
+**Would invalidate this:** most adopters needing live reload from day one. Then `serve` becomes the
+documented default, still optional, and nothing in the formats changes.

@@ -822,6 +822,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "promptfs"
+version = "0.1.0"
+dependencies = [
+ "git2",
+ "jsonschema",
+ "promptfs-core",
+ "regex",
+ "saphyr-parser",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror",
+ "ureq",
+]
+
+[[package]]
 name = "promptfs-core"
 version = "0.1.0"
 dependencies = [
@@ -839,23 +856,6 @@ dependencies = [
  "promptfs-core",
  "pyo3",
  "serde_json",
-]
-
-[[package]]
-name = "promptfs-server"
-version = "0.1.0"
-dependencies = [
- "git2",
- "jsonschema",
- "promptfs-core",
- "regex",
- "saphyr-parser",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tempfile",
- "thiserror",
- "ureq",
 ]
 
 [[package]]

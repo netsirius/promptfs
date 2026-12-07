@@ -87,7 +87,7 @@ already correct for `.prompt.md` names. Flag only:
 The hook checks `promptfs-core`'s dependency list and greps it for I/O and `.await`. What it
 cannot see is logic that should have been *in* the core sitting somewhere else. Flag:
 
-- **`promptfs-server` splitting frontmatter, compiling a template or evaluating a canary
+- **`promptfs` splitting frontmatter, compiling a template or evaluating a canary
   strategy itself** instead of calling the core. That is a second implementation, and the
   moment it exists Studio can show one thing and the SDK send another.
 - **Render logic reimplemented in `sdks/python` or the TypeScript SDK** rather than delegating

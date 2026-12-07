@@ -137,7 +137,7 @@ evaluations (`gen_ai.evaluation.*`), cost and latency, and usually a human
 judgement. An alert that resolves only means the evidence of a problem went
 away. It does not mean the canary has been proven good. That is why the webhook
 acts only on `firing`, ignores `resolved`, and accepts no action except
-`rollback`. Promote with `promptfs-server promote <prompt> --env <env>
+`rollback`. Promote with `promptfs promote <prompt> --env <env>
 [--weight N]` or by editing `.promptfs/deployments.yaml` in a reviewed PR.
 
 **Only the canary is rolled back.** A canary is compared with the rest of the
@@ -152,7 +152,7 @@ the monitor trigger a CI job (for example a GitHub Actions `workflow_dispatch`
 or `repository_dispatch`) that runs:
 
 ```bash
-promptfs-server rollback support/classifier --env production --ref heads/canary-gpt4o
+promptfs rollback support/classifier --env production --ref heads/canary-gpt4o
 ```
 
 Leaving out `--ref` sets every target except the first (stable) one to 0.

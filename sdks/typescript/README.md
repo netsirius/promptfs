@@ -1,7 +1,7 @@
 # promptfs
 
 Git-managed prompts, rendered in your own process. The PromptFS core — the same Rust code the
-PromptFS server runs — compiled to WebAssembly, for Node and browsers.
+`promptfs` CLI and the optional server run — compiled to WebAssembly, for Node and browsers.
 
 The SDK holds a **bundle** (one environment's deployments plus every active prompt version) in
 memory. A render is a lookup, a canary pick and a template render: no network per call, your
@@ -9,6 +9,12 @@ variables never leave your process, and your app keeps serving while PromptFS is
 
 ```sh
 npm install promptfs
+```
+
+No PromptFS server is needed. The bundle is a file your CI builds from the prompt repository:
+
+```sh
+promptfs bundle --env production --out promptfs.bundle.json
 ```
 
 ## Node

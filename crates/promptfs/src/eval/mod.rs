@@ -1,4 +1,4 @@
-//! `promptfs-server eval`: runs the test cases an author keeps next to each prompt, so that a
+//! `promptfs eval`: runs the test cases an author keeps next to each prompt, so that a
 //! pull request that changes a prompt shows whether it still does what its cases say. See D-041.
 //!
 //! Offline by default. Without `--live` the output under test is the rendered prompt itself,

@@ -6,15 +6,15 @@ Guidance for AI coding agents working in this repository.
 
 A Git-native, **DB-less** prompt manager. Prompts live as Markdown files with YAML
 frontmatter + Jinja2 bodies inside a user's Git repo. PromptFS resolves, renders and
-canary-routes them, and ships the React Studio UI embedded in a single Rust binary.
+canary-routes them. It ships as one binary, `promptfs`, and **needs no server** (D-044).
 
-Consuming apps reach prompts two ways, and both run the same compiled core:
-
-- **Hot path** — the SDK syncs a bundle once and does routing + rendering **inside the
-  app's own process**. No network per call, render variables never leave the customer's
-  process, and the app keeps serving while PromptFS is down.
-- **Universal path** — `POST /v1/prompts/render` on the server, for Studio, `curl`, the CI
-  eval runner and languages with no SDK.
+- **Default: no server.** Git is the store. `promptfs bundle --env <env>`, run in CI or
+  locally, reads the repository and writes the bundle; the SDK loads it and does routing +
+  rendering **inside the app's own process**. No network per call, render variables never
+  leave the customer's process, and nothing of PromptFS is on the critical path.
+- **Optional: `promptfs serve`.** Adds only what a file cannot: `POST /v1/prompts/render` and
+  MCP for Studio, `curl` and languages with no SDK; live reload (webhook → rebuild → SSE push);
+  and the Alertmanager webhook behind rollback. It runs the same compiled core.
 
 Two constraints drive every design decision:
 
@@ -52,8 +52,9 @@ with typed, optional and defaulted inputs (D-033), compiles a prompt once into a
 `CompiledPrompt` (autoescape off) and renders it, as a body or as chat messages (D-035),
 failing on a missing input by name (D-029). `Deployments::parse` reads `deployments.yaml` into
 one `Ruleset` per environment (D-031), and a ruleset resolves a prompt and routing key to a
-target, stably and by weight (D-030, D-032). `promptfs-server` has the offline `check` and
-`render` subcommands (D-036), `eval`, which runs each prompt's `.eval.yaml` cases (D-041), and
+target, stably and by weight (D-030, D-032). The `promptfs` binary (D-044) has the offline
+`check` and `render` subcommands (D-036), `bundle`, which builds an SDK's bundle from Git and
+waits on `resolve_ref` (task 7), `eval`, which runs each prompt's `.eval.yaml` cases (D-041), and
 `rollback` / `promote`, which rewrite `deployments.yaml` and publish it through `git2` as a commit
 or a GitHub pull request; the Alertmanager webhook logic behind them is framework-free and waits
 for the HTTP server (D-042). No `axum` yet.
@@ -68,7 +69,7 @@ to the edge with a single `TODO(human)` and left unimplemented.
 
 | Phase | Scope |
 |---|---|
-| 1 | Workspace split (`promptfs-core` + `promptfs-server`), `git2` bare-repo reads, `minijinja` rendering, basic `axum` REST |
+| 1 | Workspace split (`promptfs-core` + `promptfs`), `git2` bare-repo reads, `minijinja` rendering, basic `axum` REST |
 | 2 | `deployments.yaml` router **in the core**, `moka` cache, canary weighting, bundle build + SSE push |
 | 3 | Studio UI (React + Vite + Tailwind + Monaco), embedded via `rust-embed`; preview runs the core in wasm |
 | 4 | `promptfs-py` (pyo3/abi3 wheels), `promptfs pull` snapshot subcommand, CI eval runner. TypeScript via wasm in 4b |
@@ -84,8 +85,9 @@ promptfs/
 ├── crates/
 │   ├── promptfs-core/    # parse · compile · render · router · shared types
 │   │                     # NO git2 · NO tokio · NO network · sync and pure
-│   ├── promptfs-server/  # core + git2 + axum + moka + webhooks + SSE
-│   │                     # binary also hosts `promptfs pull` (HTTP client mode)
+│   ├── promptfs/         # the `promptfs` binary: core + git2 → CLI (check, render, eval,
+│   │                     # bundle, rollback, promote); `serve` = axum + moka + webhooks +
+│   │                     # SSE behind the `server` feature (D-044)
 │   ├── promptfs-py/      # core + pyo3 → abi3 wheel
 │   └── promptfs-wasm/    # core + wasm-bindgen → the TypeScript SDK's module (D-043)
 ├── studio/               # React 18 + TS + Vite + Tailwind + Monaco
@@ -108,8 +110,8 @@ dependency, for code that never reads a repo.
 
 | Concern | Choice | Notes |
 |---|---|---|
-| Async runtime / HTTP | `tokio` + `axum` | `promptfs-server` only — never in the core |
-| Git access | `git2` (libgit2) | `promptfs-server` only. Never shell out to the `git` binary |
+| Async runtime / HTTP | `tokio` + `axum` | `promptfs serve` only, behind the `server` feature — never in the core |
+| Git access | `git2` (libgit2) | `promptfs` only. Never shell out to the `git` binary |
 | Templating | `minijinja` | Not `tera`, not `handlebars` |
 | Cache | `moka` | Concurrent, TinyLFU |
 | Serialization | `serde` + `serde_yaml_ng` + `serde_json` | Not `serde_yaml`: archived 2024-03. See D-017 |
@@ -146,9 +148,10 @@ Break these and the product stops being what it is:
    warning, never silently. Every render result carries `resolved_ref` and `commit`. Stable
    without being observable is useless: the caller still cannot attribute a trace to a
    prompt version.
-5. **Invalidation is webhook-driven, end to end.** Git webhook → invalidate the affected
-   `moka` entries → fetch the bare repo → rebuild the bundle → push to connected SDKs over
-   SSE. Polling is the fallback at both hops, never the primary path. The published SLA
+5. **Invalidation is webhook-driven, end to end, when a server runs.** Git webhook →
+   invalidate the affected `moka` entries → fetch the bare repo → rebuild the bundle → push to
+   connected SDKs over SSE. Without a server none of this applies: a new bundle ships with
+   the app's next deploy. Polling is the fallback at both hops, never the primary path. The published SLA
    covers only the hop we own — webhook receipt to SDK serving — because webhook delivery
    latency belongs to the Git provider. One active instance per repository (D-028) is what
    makes that SLA exact: the instance that receives the webhook is the one SDKs listen to.
@@ -156,7 +159,7 @@ Break these and the product stops being what it is:
    the Jinja AST compiled exactly once — at cache fill on the server, at bundle load in an
    SDK — and the call path renders an already-compiled AST. Inside `promptfs-core`: no I/O,
    no blocking, no async runtime, and no allocation per render beyond the output string.
-   Reading a bundle or a snapshot file belongs to the caller: `promptfs-server` and
+   Reading a bundle or a snapshot file belongs to the caller: `promptfs` and
    `sdks/python` do the reading and hand the core bytes.
 7. **Studio builds before the release binary.** `rust-embed` snapshots `studio/dist/` at
    compile time. A stale `dist/` ships a stale UI silently.
@@ -218,19 +221,21 @@ Equally public, and equally unchangeable once a wheel is on PyPI. Full detail in
 
 ## Commands
 
-The three `cargo` checks run today and must stay green. The server binary prints a
-placeholder until tasks 7–8 land; the Studio commands are phase 3.
+The three `cargo` checks run today and must stay green. `promptfs serve` says it is not built
+until tasks 7–8 land, and `promptfs bundle` waits on task 7; the Studio commands are phase 3.
 
 ```bash
 cargo test --workspace
 cargo clippy --workspace -- -D warnings
 cargo fmt
 
-cargo run -p promptfs-server      # dev server — placeholder until the render endpoint lands
-cargo run -p promptfs-server -- check DIR                    # compile every prompt (D-036)
-cargo run -p promptfs-server -- render FILE --vars-file v.json [--messages]
-cargo run -p promptfs-server -- eval DIR [--junit j.xml] [--json r.json] [--live]  # D-041
-cargo run -p promptfs-server -- rollback support/classifier --env production --dry-run (D-042)
+cargo install --path crates/promptfs                         # the `promptfs` binary
+cargo run -p promptfs -- bundle --env production --out bundle.json  # D-044; needs task 7
+cargo run -p promptfs -- serve                               # optional server, tasks 7–8
+cargo run -p promptfs -- check DIR                    # compile every prompt (D-036)
+cargo run -p promptfs -- render FILE --vars-file v.json [--messages]
+cargo run -p promptfs -- eval DIR [--junit j.xml] [--json r.json] [--live]  # D-041
+cargo run -p promptfs -- rollback support/classifier --env production --dry-run (D-042)
 
 cd sdks/python && python -m venv .venv && .venv/bin/pip install maturin \
   && .venv/bin/maturin develop --extras test && .venv/bin/python -m pytest -q tests   # D-039
