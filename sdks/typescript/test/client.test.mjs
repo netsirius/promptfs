@@ -286,3 +286,28 @@ describe("adapters", () => {
     });
   });
 });
+
+describe("segments", () => {
+  test("routing attributes select a rule, and the experiment travels", () => {
+    const data = JSON.parse(bundle());
+    const prompt = data.prompts["support/classifier"];
+    const proTarget = { ...prompt.targets[0], ref: "heads/pro", commit: "ppp" };
+    Object.assign(prompt, {
+      strategy: "match",
+      experiment: "tone-1",
+      rules: [{ when: { plan: ["pro"] }, targets: [proTarget] }],
+    });
+    const c = new Client(JSON.stringify(data));
+    const pro = c.render(
+      "support/classifier",
+      { user_input: "x" },
+      { routingKey: "k", routingAttributes: { plan: "pro" } },
+    );
+    assert.equal(pro.resolvedRef, "heads/pro");
+    assert.equal(pro.experiment, "tone-1");
+    assert.equal(pro.attributes()["promptfs.experiment"], "tone-1");
+    const other = c.render("support/classifier", { user_input: "x" }, { routingKey: "k" });
+    assert.notEqual(other.resolvedRef, "heads/pro");
+    assert.equal(other.experiment, "tone-1");
+  });
+});

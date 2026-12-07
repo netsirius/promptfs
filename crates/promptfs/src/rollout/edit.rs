@@ -71,6 +71,8 @@ pub enum EditError {
         "{scope}: the stable target has weight 0, so rolling back would leave nothing to serve"
     )]
     NothingLeftToServe { scope: Scope },
+    #[error("{scope}: uses `strategy: match`; edit its rules by hand, rollback and promote do not")]
+    Segmented { scope: Scope },
     #[error("{scope}: promoting needs block-style targets (one `- ref:` entry per line)")]
     FlowStyleTargets { scope: Scope },
     /// The rewrite would not load. A bug in this module, never in the user's file, because the
@@ -95,7 +97,19 @@ pub enum Edit {
 
 pub fn apply(src: &str, scope: &Scope, operation: &Operation) -> Result<Edit, EditError> {
     // The input must load before it is touched: an edit is never blamed for a broken file.
-    Deployments::parse(src).map_err(|e| EditError::Invalid(e.to_string()))?;
+    let loaded = Deployments::parse(src).map_err(|e| EditError::Invalid(e.to_string()))?;
+    // Rules carry their own canaries; moving only the default weights would leave a segment
+    // serving the version the monitor asked to roll back (D-048).
+    let segmented = loaded
+        .ruleset(&scope.environment)
+        .ok()
+        .and_then(|ruleset| ruleset.deployment(&scope.prompt).ok())
+        .is_some_and(|deployment| !deployment.rules().is_empty());
+    if segmented {
+        return Err(EditError::Segmented {
+            scope: scope.clone(),
+        });
+    }
     let doc = yaml::parse(src)?;
     let targets = targets(&doc, scope)?;
 
@@ -511,5 +525,30 @@ deployments:
         let src = FILE.replace("weight: 85", "weight: 0");
         let err = apply(&src, &classifier(), &Operation::Rollback { canary: None }).unwrap_err();
         assert!(matches!(err, EditError::NothingLeftToServe { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_segmented_deployment_is_refused_rather_than_half_rolled_back() {
+        let src = "deployments:
+  support/classifier:
+    environments:
+      production:
+        strategy: match
+        rules:
+          - when: { plan: pro }
+            targets:
+              - { ref: tags/v1.2.0, weight: 90 }
+              - { ref: heads/canary, weight: 10 }
+        targets:
+          - { ref: tags/v1.2.0, weight: 90 }
+          - { ref: heads/canary, weight: 10 }
+";
+        let error = apply(src, &classifier(), &Operation::Rollback { canary: None }).unwrap_err();
+        assert_eq!(
+            error,
+            EditError::Segmented {
+                scope: classifier()
+            }
+        );
     }
 }

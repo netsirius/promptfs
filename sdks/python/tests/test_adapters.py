@@ -16,6 +16,10 @@ inputs: [user_input]
 
 
 def make_client():
+    return Client(bundle=make_client_bundle().encode())
+
+
+def make_client_bundle():
     data = {
         "format": 1,
         "env": "production",
@@ -31,7 +35,7 @@ def make_client():
             }
         },
     }
-    return Client(bundle=json.dumps(data).encode())
+    return json.dumps(data)
 
 
 def test_openai_chat_completion_args_carry_the_prompts_settings():
@@ -101,3 +105,31 @@ def test_importing_promptfs_does_not_import_a_framework():
     code = "import promptfs, sys; print(any(m.split('.')[0] in ('langchain_core', 'llama_index') for m in sys.modules))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+def test_routing_attributes_select_a_segment_and_the_experiment_travels():
+    data = json.loads(make_client_bundle())
+    data["prompts"]["support/classifier"].update(
+        {
+            "strategy": "match",
+            "experiment": "tone-1",
+            "rules": [
+                {
+                    "when": {"plan": ["pro"]},
+                    "targets": [
+                        {"ref": "heads/pro", "weight": 1, "commit": "ppp", "blob": "b9", "source": SOURCE}
+                    ],
+                }
+            ],
+        }
+    )
+    client = Client(bundle=json.dumps(data).encode())
+    pro = client.render("support/classifier", routing_key="k", routing_attributes={"plan": "pro"}, user_input="x")
+    free = client.render("support/classifier", routing_key="k", user_input="x")
+    assert (pro.resolved_ref, free.resolved_ref) == ("heads/pro", "tags/v1")
+    assert pro.experiment == "tone-1"
+    assert pro.attributes()["promptfs.experiment"] == "tone-1"
+    import pytest
+
+    with pytest.raises(TypeError):
+        client.render("support/classifier", routing_key="k", routing_attributes={"plan": 1}, user_input="x")

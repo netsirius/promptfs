@@ -1393,3 +1393,62 @@ f32, so `0.1` is `0.1` and not `0.10000000149011612`. This matches the TypeScrip
 **Would invalidate this:** an adapter growing past a thin conversion, for example LangChain
 callbacks or a LlamaIndex `PromptTemplate` with its own lifecycle. That adapter then moves to its
 own package.
+
+---
+
+## D-048 · Segments are `strategy: match` with ordered `when` rules; `experiment` names the test
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-030, D-031, D-032, D-037, D-038,
+D-042, the managed-repo contract, the bundle format (additive)
+
+**The file.** An environment entry may say `strategy: match`. It then has `rules`: an ordered list
+of `when` (attribute name → a string, or a list of strings) with that rule's own weighted
+`targets`. Its `targets` remain, as the default for every request no rule matches.
+- The first rule whose `when` entries all hold wins.
+- An entry holds when the caller passed that attribute with one of the listed values. A missing
+  attribute never matches.
+- The rule's targets are then picked by the same key and bucket as always (D-030, D-032). A
+  key therefore keeps its position across sets with the same weights, and a customer moved into
+  a segment keeps its side of the canary.
+
+`experiment:` is optional on any strategy. It names what the deployment measures and travels on
+every render as `promptfs.experiment`, the attribute D-038 reserved for it.
+
+**Refusals.** These fail the file (D-031):
+- `rules` under a weighted strategy (a typo for `match`, or a file written for a newer reader);
+- `match` without rules;
+- an empty `when`;
+- a non-string value. Attributes arrive as text, so a YAML `1` would be a rule that never fires.
+
+In a bundle, a strategy the SDK does not know, or rules under `weighted`, break that prompt alone
+(D-007). This holds whatever the format number says, because a weighted pick of a `match`
+deployment would silently send every segment to the default. `rollback` and `promote` refuse a
+segmented deployment: moving only the default weights would leave a segment serving the version
+the monitor asked to remove (D-042).
+
+**The API.** The SDKs take `routing_attributes` / `routingAttributes`, a map of strings, next to
+the routing key, and expose `result.experiment`. The core takes them as borrowed pairs with no
+allocation (invariant 6). They are caller data: never logged, never in an error, never on a span
+(invariant 2). Only the experiment name, which comes from the file, is stamped.
+
+**The bundle.** `rules` and `experiment` are added only when present, and `strategy` is `match`
+when there are rules. A bundle without them is byte for byte what it was, with the same version.
+
+**Rejected:**
+- *Rules as an extra key under the weighted strategy.* An older reader tolerates unknown keys
+  (D-021) and would route everyone by weight. A new strategy value is what D-031 makes older
+  readers refuse.
+- *Expressions in `when`* (`plan != free`, ranges, regexes). This is a small language to freeze in
+  the contract. Lists of values cover segments by plan, country and tenant, which is what was
+  asked. `not` is the first candidate if needed.
+- *Separate bucket spaces per rule.* A customer moving into a segment would land on an unrelated
+  side of that segment's canary.
+- *Reading attributes from the variables.* Variables are the template's inputs. Routing on them
+  would make renaming an input change who gets which version.
+
+**Why:** "tenant X always on v2" and "pro customers try the new tone" are the two requests weight
+alone cannot express, and the strategy document scheduled them for v0.4.
+
+**Would invalidate this:** a need for percentage rollouts inside a segment keyed by something
+other than the routing key, or for overlapping experiments. Then a rule grows its own key or
+experiment, additively.

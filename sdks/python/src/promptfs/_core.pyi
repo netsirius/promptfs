@@ -16,5 +16,10 @@ class Bundle:
     def order_key(self) -> tuple[int, str]: ...
     def is_superseded_by(self, other: Bundle) -> bool: ...
     def render(
-        self, prompt: str, routing_key: str, variables_json: str, messages: bool = False
+        self,
+        prompt: str,
+        routing_key: str,
+        variables_json: str,
+        messages: bool = False,
+        attributes: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]: ...

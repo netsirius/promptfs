@@ -26,8 +26,8 @@ pub mod telemetry;
 mod fixtures;
 
 pub use bundle::{
-    BUNDLE_FORMAT, Bundle, BundlePrompt, BundleTarget, ControlCommit, LoadedBundle, Resolved,
-    SourceAt, build_bundle, prompt_path,
+    BUNDLE_FORMAT, Bundle, BundlePrompt, BundleRule, BundleTarget, ControlCommit, LoadedBundle,
+    Resolved, SourceAt, build_bundle, prompt_path,
 };
 pub use compile::CompiledPrompt;
 pub use deployments::{DEPLOYMENTS_PATH, Deployments, DeploymentsError, ResolveError, Ruleset};
@@ -35,4 +35,6 @@ pub use error::PromptError;
 pub use message::{Message, Role};
 pub use meta::PromptMeta;
 pub use parse::split_frontmatter;
-pub use route::{Deployment, GitRef, RouteError, RoutingKey, Target};
+pub use route::{
+    Condition, Deployment, GitRef, RouteAttributes, RouteError, RoutingKey, Rule, Target,
+};

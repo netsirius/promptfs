@@ -10,7 +10,7 @@ The render runs in-process through the same client, so routing, `resolved_ref` a
 OpenTelemetry stamp behave exactly as with `client.render_messages`.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompt_values import ChatPromptValue
@@ -31,13 +31,19 @@ def to_messages(result: Result) -> List[BaseMessage]:
 
 
 def prompt_runnable(
-    client: Client, prompt: str, *, routing_key: Optional[str] = None
+    client: Client,
+    prompt: str,
+    *,
+    routing_key: Optional[str] = None,
+    routing_attributes: Optional[Mapping[str, str]] = None,
 ) -> Runnable[Dict[str, Any], ChatPromptValue]:
     """A Runnable that takes the prompt's variables and returns its messages as a prompt value,
     so it composes with `|` like a `ChatPromptTemplate`."""
 
     def render(variables: Dict[str, Any]) -> ChatPromptValue:
-        result = client.render_messages(prompt, routing_key=routing_key, **variables)
+        result = client.render_messages(
+            prompt, routing_key=routing_key, routing_attributes=routing_attributes, **variables
+        )
         return ChatPromptValue(messages=to_messages(result))
 
     return RunnableLambda(render, name=f"promptfs:{prompt}")
