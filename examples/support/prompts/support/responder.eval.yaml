@@ -1,0 +1,14 @@
+tests:
+  - description: pro customer
+    vars:
+      question: How do I rotate my API key?
+      tier: pro
+    assert:
+      - type: contains
+        value: a pro customer
+  - description: tier defaults to free
+    vars:
+      question: Can I get a refund?
+    assert:
+      - type: contains
+        value: a free customer

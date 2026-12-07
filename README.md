@@ -128,6 +128,29 @@ echo '{"question": "How do I rotate my API key?", "tier": "pro"}' |
 ]
 ```
 
+## Review prompt changes in pull requests
+
+Add the action to a workflow and every pull request that touches a prompt gets one comment
+(edited on each push) with what the change does, not only what it changed: the settings that
+moved, each eval case's verdict before and after, and the rendered prompt diffed for the same
+inputs. No server, no secrets, no model calls.
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  prompts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: netsirius/promptfs@main
+```
+
+The same review runs locally with `promptfs diff path/to/base-checkout path/to/your-repo`. A
+complete example repository is in [`examples/support`](examples/support).
+
 ## Roadmap
 
 PromptFS is in early development. The core engine, the CLI and both SDKs are built and
@@ -137,7 +160,7 @@ tested; the optional server is designed but not yet built. Every milestone ships
 |---|---|---|
 | **v0.1 · Foundations** | Prompt format v1 (typed inputs, chat roles, config), weighted router with fixed buckets, `deployments.yaml`, the `promptfs` CLI (`check`, `render`, `bundle`), core built for wasm | Core and CLI done · Git ref resolution in progress |
 | **v0.2 · Server** | Reads from bare Git repos, webhook-driven refresh, bundle distribution over SSE, cache, metrics and health checks | Planned |
-| **v0.3 · Adoption** | Python SDK, MCP server, OpenTelemetry attribution, `eval.yaml` runner and a GitHub Action for pull requests, importers from other formats | Python SDK, OpenTelemetry and `eval` built |
+| **v0.3 · Adoption** | Python SDK, MCP server, OpenTelemetry attribution, `eval.yaml` runner and a GitHub Action for pull requests, importers from other formats | Python SDK, OpenTelemetry, `eval` and the GitHub Action built |
 | **v0.4 · Expansion** | TypeScript SDK on wasm, framework adapters, Studio UI with live preview, shared partials, rollback and promote from alerts, bundles on a CDN | TypeScript SDK, `rollback` and `promote` built |
 
 Progress is tracked in the [milestones](https://github.com/netsirius/promptfs/milestones).

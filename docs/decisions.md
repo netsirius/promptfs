@@ -1097,7 +1097,7 @@ checked, and a runner that ignored them would report a pass for a check that nev
   `resolve-http`: a schema in an eval file must not make `eval` reach the network.
 
 **Not yet:** comparing against the base branch and commenting the difference on the pull request,
-which the strategy calls for. Running `eval --json` on both checkouts and diffing the two CTRF files
+which the strategy calls for (built in D-045, as a render diff rather than a report diff). Running `eval --json` on both checkouts and diffing the two CTRF files
 is the mechanism; the GitHub Action that does it is phase 4. Nunjucks-style `{{var}}` inside
 assertion values, `file://` vars and per-case `options` are also absent, and fail loudly if used.
 
@@ -1242,3 +1242,49 @@ process to serve a file.
 
 **Would invalidate this:** most adopters needing live reload from day one. Then `serve` becomes the
 documented default, still optional, and nothing in the formats changes.
+
+---
+
+## D-045 · Pull-request review: `promptfs diff` plus a composite GitHub Action
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-036, D-041, D-044
+
+GitHub shows a prompt's *source* diff. A reviewer also needs what the change *does*: the text a
+model will receive, the settings that travel with it, and whether the cases next to the prompt
+still pass. `promptfs diff BASE HEAD` compares two checkouts — the pull request's base, checked out
+beside the head — and writes that as Markdown:
+
+- prompts added, removed and changed (source or eval file), and `deployments.yaml` as a diff;
+- the settings that changed: `model`, `temperature`, each `config` key, `inputs`, `superseded_by`;
+- each head eval case's offline verdict next to the base's, matched by case name, with a case
+  that passed on the base and fails on the head flagged as a regression;
+- each head case's `vars` rendered by the head prompt, diffed against the same `vars` rendered by
+  the base prompt. Same input on both sides: the diff is the change's effect, nothing else.
+
+It exits 1 when a head prompt does not compile or a case regressed, and 0 otherwise.
+
+The action is `action.yml` at the repository root, so `uses: netsirius/promptfs@<ref>` works with
+no marketplace step. It is composite: it builds the CLI from its own checkout (no server feature),
+runs `check`, `eval` (JUnit to a file) and, in a pull request, `diff` against the base in a
+`git worktree`. It writes the review to the job summary and to one pull-request comment, found by
+the `<!-- promptfs-review -->` marker and edited on each push. It fails the job at the end if any
+step failed, so every step runs.
+
+**Privacy.** The rendered text comes from eval `vars`, which are committed test data, so posting
+it adds nothing that is not already in the repository. Caller data never reaches `diff`.
+
+**Rejected:**
+- *Diffing two CTRF reports* (D-041's "not yet"). It gives verdicts but not the render, and the
+  render is what a reviewer reads.
+- *Rendering without cases* (from defaults or placeholders). A missing input fails the render by
+  design (D-029). Placeholder values would show the reviewer text no caller sends.
+- *A JavaScript or Docker action.* JavaScript means a Node build of our own. Docker means an image
+  to publish, and it is Linux only. A composite action reuses the one binary.
+- *A new comment per push.* A busy pull request would collect a wall of stale reviews.
+
+**Not yet:** a prebuilt binary per release, so the action downloads instead of compiling (about a
+minute, cached by `rust-cache` when the workflow uses it). Also `--live` cases in the action, which
+need the author's provider secrets in CI.
+
+**Would invalidate this:** GitHub rendering prompt diffs natively, or the managed-repo contract
+gaining a non-eval place for sample inputs.

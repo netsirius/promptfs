@@ -91,3 +91,26 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run test:browser
+
+  # The GitHub Action exactly as a user runs it (`uses: netsirius/promptfs@…`), on the example
+  # repository. On a pull request its base predates examples/, which exercises the empty base.
+  action:
+    name: github action
+    runs-on: ubuntu-latest
+    env:
+      # Lets rust-cache keep the action's build of the binary between runs.
+      CARGO_TARGET_DIR: target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - id: review
+        uses: ./
+        with:
+          working-directory: examples/support
+          # Every pull request here would otherwise get a review of the example prompts.
+          comment: "false"
+      - name: the review ran and did not block
+        env:
+          BLOCKING: ${{ steps.review.outputs.blocking }}
+        run: test "$BLOCKING" = "false"

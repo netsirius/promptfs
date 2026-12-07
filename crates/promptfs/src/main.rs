@@ -11,6 +11,7 @@
 
 mod bundle;
 mod cli;
+mod diff;
 mod eval;
 mod git;
 pub mod rollout;

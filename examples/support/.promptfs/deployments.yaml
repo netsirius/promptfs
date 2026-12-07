@@ -1,0 +1,20 @@
+deployments:
+  support/classifier:
+    environments:
+      production:
+        targets:
+          - ref: "tags/v1.0.0"
+            weight: 100
+  support/responder:
+    environments:
+      production:
+        strategy: canary
+        targets:
+          - ref: "tags/v1.2.0"         # 90% of traffic
+            weight: 90
+          - ref: "heads/concise-tone"  # 10% try the new wording
+            weight: 10
+      staging:
+        targets:
+          - ref: "heads/main"
+            weight: 100

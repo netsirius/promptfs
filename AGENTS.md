@@ -53,7 +53,8 @@ with typed, optional and defaulted inputs (D-033), compiles a prompt once into a
 failing on a missing input by name (D-029). `Deployments::parse` reads `deployments.yaml` into
 one `Ruleset` per environment (D-031), and a ruleset resolves a prompt and routing key to a
 target, stably and by weight (D-030, D-032). The `promptfs` binary (D-044) has the offline
-`check` and `render` subcommands (D-036), `bundle`, which builds an SDK's bundle from Git and
+`check` and `render` subcommands (D-036), `diff`, the pull-request review that the root
+`action.yml` GitHub Action posts (D-045), `bundle`, which builds an SDK's bundle from Git and
 waits on `resolve_ref` (task 7), `eval`, which runs each prompt's `.eval.yaml` cases (D-041), and
 `rollback` / `promote`, which rewrite `deployments.yaml` and publish it through `git2` as a commit
 or a GitHub pull request; the Alertmanager webhook logic behind them is framework-free and waits
@@ -235,6 +236,7 @@ cargo run -p promptfs -- serve                               # optional server, 
 cargo run -p promptfs -- check DIR                    # compile every prompt (D-036)
 cargo run -p promptfs -- render FILE --vars-file v.json [--messages]
 cargo run -p promptfs -- eval DIR [--junit j.xml] [--json r.json] [--live]  # D-041
+cargo run -p promptfs -- diff BASE_DIR HEAD_DIR [--markdown review.md]  # D-045
 cargo run -p promptfs -- rollback support/classifier --env production --dry-run (D-042)
 
 cd sdks/python && python -m venv .venv && .venv/bin/pip install maturin \
