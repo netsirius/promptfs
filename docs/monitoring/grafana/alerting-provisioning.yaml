@@ -1,0 +1,99 @@
+# Grafana Alerting file provisioning (place under provisioning/alerting/).
+# Use this OR ../alertmanager/alertmanager.yaml, not both, or every rollback
+# alert is delivered twice.
+#
+# Environment variables are interpolated as $NAME everywhere except in alert
+# rule annotations and query models, which keep their $labels / PromQL intact.
+
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: promptfs-rollback-production
+    receivers:
+      - uid: promptfs-rollback-production
+        type: webhook
+        # promptfs ignores resolved notifications; restoring a canary's weight
+        # is a deliberate human change, never automatic.
+        disableResolveMessage: true
+        settings:
+          url: https://promptfs.example.com/v1/webhooks/alertmanager
+          httpMethod: POST
+          authorization_scheme: Bearer
+          # Token scoped to the production environment only (D-026).
+          authorization_credentials: $PROMPTFS_PRODUCTION_WEBHOOK_TOKEN
+
+# WARNING: the notification policy tree is a single resource. Provisioning it
+# REPLACES the whole tree; copy your existing policies in here first.
+policies:
+  - orgId: 1
+    receiver: grafana-default-email
+    routes:
+      # One route per environment, because each token is scoped to one.
+      - receiver: promptfs-rollback-production
+        object_matchers:
+          - ['promptfs_action', '=', 'rollback']
+          - ['promptfs_environment', '=', 'production']
+        # One notification per canary: two refs never share a payload.
+        group_by: [promptfs_prompt, promptfs_environment, promptfs_ref]
+        group_wait: 10s
+        group_interval: 1m
+        # Re-sending covers a lost delivery; the server treats a repeat as a no-op.
+        repeat_interval: 30m
+
+groups:
+  - orgId: 1
+    name: promptfs
+    folder: PromptFS
+    interval: 30s
+    rules:
+      # Same logic as PromptfsCanaryErrorRatioHigh in ../prometheus/promptfs-rules.yaml,
+      # and it REQUIRES that file's `promptfs-recording` group to be loaded in the
+      # data source (Prometheus, or Mimir/Grafana Cloud data-source-managed rules).
+      - uid: promptfs-canary-error-ratio-high
+        title: PromptfsCanaryErrorRatioHigh
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            # Replace with your Prometheus data source UID.
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              range: false
+              # Returns a series only for a canary that breaches; its value is the
+              # canary's error ratio, so B's "> 0" just turns presence into firing.
+              expr: |
+                (
+                  promptfs:error_ratio:rate5m
+                    > 2 * promptfs:error_ratio_others:rate5m + 0.01
+                )
+                and promptfs:calls:rate5m * 300 >= 100
+                and promptfs:calls_others:rate5m * 300 >= 100
+                and promptfs:calls:rate5m < promptfs:calls_others:rate5m
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              datasource:
+                type: __expr__
+                uid: __expr__
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+        # No series means no canary is breaching: that is the healthy state.
+        noDataState: OK
+        # A failing query is not evidence against the canary: never roll back on it.
+        execErrState: Error
+        for: 10m
+        labels:
+          severity: critical
+          promptfs_action: rollback
+        annotations:
+          summary: "Canary {{ $labels.promptfs_ref }} of {{ $labels.promptfs_prompt }} ({{ $labels.promptfs_environment }}) has a high error ratio"

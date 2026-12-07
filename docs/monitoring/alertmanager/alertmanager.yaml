@@ -1,0 +1,41 @@
+# Alertmanager config: sends PromptFS rollback alerts to the promptfs server.
+# Check with: amtool check-config alertmanager.yaml
+#
+# Merge the `promptfs-rollback-*` route and receiver into your existing config;
+# the root route here only stands in for yours.
+
+route:
+  receiver: default
+  routes:
+    # To also page humans for rollbacks, put your paging route before this one
+    # with `continue: true`; an alert that only reaches a robot goes unnoticed.
+    # One route and receiver per environment, because each webhook token is
+    # scoped to a single environment (D-026).
+    - receiver: promptfs-rollback-production
+      matchers:
+        - promptfs_action="rollback"
+        - promptfs_environment="production"
+      # One notification per canary: alerts for two refs never share a payload.
+      group_by: [promptfs_prompt, promptfs_environment, promptfs_ref]
+      # Short wait: the Prometheus rule already held the condition for its `for:`.
+      group_wait: 10s
+      group_interval: 1m
+      # Re-sending covers a lost or failed delivery; rolling back a canary
+      # whose weight is already 0 must therefore be a no-op on the server.
+      repeat_interval: 30m
+
+receivers:
+  - name: default
+  - name: promptfs-rollback-production
+    webhook_configs:
+      - url: https://promptfs.example.com/v1/webhooks/alertmanager
+        # promptfs ignores resolved notifications; do not send them. Restoring
+        # the canary's weight is a deliberate human change, never automatic.
+        send_resolved: false
+        # Grouping per ref means one alert per payload; this caps a broken group_by.
+        max_alerts: 20
+        http_config:
+          authorization:
+            type: Bearer
+            # File holding only the token for the production environment.
+            credentials_file: /etc/alertmanager/secrets/promptfs-production.token
