@@ -171,7 +171,9 @@ it breaks every existing user.
 
 Prompt file: YAML frontmatter (`name`, `description`, `model`, `temperature`, `config`,
 `inputs` — a list of names or a map of name to `type`/`description`/`optional`/`default`, D-033)
-delimited by `---`, then a Jinja2 body.
+delimited by `---`, then a Jinja2 body. The body may split itself into chat messages with
+`{{ role("system"|"user"|"assistant") }}` and insert earlier turns with `{{ history(list) }}`
+(D-035); a body with neither is one user message.
 
 Deployment file: `deployments.<namespace>/<name>.environments.<env>` with `strategy` and
 weighted `targets`, each target a Git ref (`tags/v1.2.0`, `heads/main`). It is read at the

@@ -179,6 +179,26 @@ Classify the following and answer in JSON:
 {{ user_input }}
 ```
 
+**Chat messages (D-035).** A body can split itself into messages: `{{ role("system") }}`,
+`{{ role("user") }}` and `{{ role("assistant") }}` start a message, and `{{ history(turns) }}`
+inserts earlier turns, each `{role, content}`. `render` returns the body as one string with the
+roles dropped; `render_messages` returns the list. Text before the first role is a user message,
+so a body with no roles is exactly one.
+
+```markdown
+---
+name: responder
+inputs:
+  question: { type: string }
+  turns: { type: array, default: [] }
+---
+{{ role("system") }}
+You are a support agent. Answer briefly.
+{{ history(turns) }}
+{{ role("user") }}
+{{ question }}
+```
+
 ### Routing format — `.promptfs/deployments.yaml`
 
 ```yaml

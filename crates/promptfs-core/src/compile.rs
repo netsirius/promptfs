@@ -9,6 +9,7 @@ use minijinja::{AutoEscape, Environment, UndefinedBehavior, Value};
 use serde::Serialize;
 
 use crate::error::PromptError;
+use crate::message::{self, Message, Role};
 use crate::meta::{InputKind, PromptMeta};
 use crate::parse::split_frontmatter;
 
@@ -26,6 +27,9 @@ pub struct CompiledPrompt {
     /// Each declared input's default as an engine value, parallel to `meta.inputs`. Converted
     /// once here so that a render applying one does no YAML conversion (invariant 6).
     input_defaults: Vec<Option<Value>>,
+    /// Whether the body can call `role()` or `history()`. When it cannot, rendering skips the
+    /// sanitizing and the splitting entirely.
+    uses_roles: bool,
     env: Environment<'static>,
 }
 
@@ -67,6 +71,9 @@ impl CompiledPrompt {
         env.set_keep_trailing_newline(true);
         // A typo'd variable fails the render instead of shipping a hole to the model. See D-029.
         env.set_undefined_behavior(UndefinedBehavior::Strict);
+        // Roles and history. See D-035.
+        env.add_function("role", message::role);
+        env.add_function("history", message::history);
         env.add_template_owned(prompt_path.to_string(), body.to_string())
             .map_err(|cause| PromptError::InvalidTemplate {
                 prompt_path: prompt_path.to_string(),
@@ -84,6 +91,7 @@ impl CompiledPrompt {
             prompt_path: prompt_path.to_string(),
             meta,
             input_defaults,
+            uses_roles: message::may_use_roles(body),
             env,
         })
     }
@@ -97,11 +105,49 @@ impl CompiledPrompt {
     /// Declared `inputs:` are checked first, so a missing or mistyped one is named in the
     /// error; the engine's strict mode only catches what the author did not declare, and
     /// names nothing.
+    ///
+    /// The result is one string: any `role()` in the body is dropped. A caller that sends chat
+    /// messages wants [`render_messages`](Self::render_messages).
     pub fn render(&self, variables: impl Serialize) -> Result<String, PromptError> {
+        let rendered = self.render_marked(variables)?;
+        Ok(if self.uses_roles {
+            message::strip_markers(rendered)
+        } else {
+            rendered
+        })
+    }
+
+    /// Renders the body and splits it into chat messages on its `{{ role("…") }}` and
+    /// `{{ history(…) }}` calls. A body with neither is one user message. See D-035.
+    pub fn render_messages(&self, variables: impl Serialize) -> Result<Vec<Message>, PromptError> {
+        let rendered = self.render_marked(variables)?;
+        if self.uses_roles {
+            return Ok(message::split(&rendered));
+        }
+        // No markers to look for, and the caller's text was not sanitized: never split it.
+        let content = rendered.trim();
+        Ok(if content.is_empty() {
+            Vec::new()
+        } else {
+            vec![Message {
+                role: Role::User,
+                content: content.to_string(),
+            }]
+        })
+    }
+
+    /// The rendered body with its role markers still in it.
+    fn render_marked(&self, variables: impl Serialize) -> Result<String, PromptError> {
         // Converted once and handed to the engine as is: minijinja would convert anyway, so
         // the check costs no second conversion (invariant 6).
         let variables = Value::from_serialize(&variables);
         let variables = self.check_inputs(variables)?;
+        // Only a body that can write markers needs the caller's data kept free of them.
+        let variables = if self.uses_roles {
+            message::sanitize(variables)
+        } else {
+            variables
+        };
 
         let template = self.env.get_template(&self.prompt_path).map_err(|cause| {
             PromptError::RenderFailed {

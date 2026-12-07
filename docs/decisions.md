@@ -831,3 +831,40 @@ later of them waits for the next commit, and a commit made from a skewed clock i
 that habit. The fix then is an explicit `rollback_of:` marker in the bundle, additive, not dropping
 the rule.
 
+---
+
+## D-035 · Chat roles are template functions, and caller data is stripped of their markers
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** prompt format, invariants 2, 3 and 6
+
+A body calls `{{ role("system") }}`, `{{ role("user") }}` or `{{ role("assistant") }}` to start a
+message, and `{{ history(turns) }}` to insert earlier turns, each `{role, content}`. The functions
+print a marker delimited by NUL bytes; after rendering, `render_messages` splits on the markers and
+`render` removes them. Text before the first role belongs to the user, so a prompt with no roles is
+one user message and every existing prompt renders as it did. A body that never contains the words
+`role` or `history` cannot call either function, so for it rendering skips all of this.
+
+When the body can call them, every NUL in the caller's variables is replaced by U+FFFD before the
+render, so no value the caller supplies can contain a marker: a user message can never promote
+itself to `system`. `history()` replaces NULs in the content it is given for the same reason. Errors
+from both functions name the accepted roles and never the value received (invariant 2).
+
+**Rejected:** a file per role (`system.md`, `user.md`) — one prompt becomes several files with one
+history, and a role cannot depend on an input. A `{% role %}…{% endrole %}` block tag — minijinja
+has no custom tags; it means forking the engine. Separator lines in the text (`### system`) — any
+caller value containing the separator forges a role, and escaping it changes what the model reads.
+Sanitizing on output in a formatter — macro output is a plain string when autoescape is off
+(invariant 3), so a role written inside a macro would be stripped as if the caller had sent it.
+Dotprompt's `{{role "system"}}` syntax as is — it is Handlebars, not Jinja; the function keeps its
+name and meaning.
+
+**Why:** every chat API, and MCP's prompts, take a list of messages, and a system prompt is where
+most of a prompt's instructions live. Without roles the SDK can only send one user message, and
+each caller rebuilds the list by hand around the rendered text, which is the drift the core exists
+to prevent. Functions keep the body plain Jinja: a role can sit in an `if`, a loop or a macro. The
+NUL byte is the one character a prompt has no use for, so replacing it in caller data changes
+nothing a model would read, and it costs one scan of the variables, only for prompts that use roles.
+
+**Would invalidate this:** providers needing message parts beyond text (images, tool calls) in the
+template. That is a richer `history()` entry and a `Message` with parts, additive; the marker scheme
+stays.
