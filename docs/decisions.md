@@ -801,3 +801,33 @@ author meant to refuse.
 **Would invalidate this:** prompts needing nested shapes validated (an object with required keys).
 That is a `schema:` field beside `type`, additive, not a reason to replace `type`.
 
+---
+
+## D-034 · Bundles are ordered by the control ref's commit time, and an SDK never swaps backwards
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** consumer contract, invariants 1 and 4, D-008, D-028
+
+The bundle carries `from_commit_time`, the committer time of the control ref's commit in Unix
+seconds. An SDK swaps to a new bundle only when `(from_commit_time, from_commit)` is greater than
+the bundle it serves; otherwise it keeps serving what it has. A rollback is published as a new
+commit (`git revert`), which is newer by construction. A force-push of the control ref to an older
+commit is not a supported way to roll back: SDKs keep the newer bundle until a newer commit lands.
+
+**Rejected:** a sequence number assigned by the server — it is state outside Git, lost on restart and
+different per instance (D-001, invariant 1). The bundle's content hash — it identifies a version but
+cannot order two. Git ancestry — the SDK has no repository to ask, and a bundle cannot carry the
+history. Shipping no ordering in the first wheel and adding it later.
+
+**Why:** D-028 states the condition for ever running replicas: an SDK that refuses to swap to an
+older bundle, and since a published wheel cannot be upgraded (D-008), that refusal must ship in the
+first one. The same rule already protects a single instance: an SSE reconnect racing a fetch, or a
+build-time snapshot older than the live bundle, must not move an application back in time. The
+committer time is in the commit itself, so every instance and every `promptfs bundle` run computes
+the same value from Git alone. The SHA breaks ties between commits made in the same second. Clock
+skew between committers can misorder two commits seconds apart; the only consequence is that the
+later of them waits for the next commit, and a commit made from a skewed clock is the author's to fix.
+
+**Would invalidate this:** teams that roll back by force-pushing the control ref and cannot change
+that habit. The fix then is an explicit `rollback_of:` marker in the bundle, additive, not dropping
+the rule.
+

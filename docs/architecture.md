@@ -264,6 +264,7 @@ The request carries a bearer token scoped to that environment (D-026), and an en
   "env": "production",
   "version": "sha256:…",          // content hash; served as ETag
   "from_commit": "a1b2c3d",       // the control ref's commit (D-022)
+  "from_commit_time": 1796515200, // its committer time, Unix seconds: orders bundles (D-034)
   "prompts": {
     "support/classifier": {
       "strategy": "weighted",
@@ -312,6 +313,9 @@ git push → webhook → server invalidates moka + fetches the bare repo
   `If-None-Match` every 30 s.
 - **Atomic swap.** Never a half-updated state. A call that started on bundle v1 finishes
   on v1.
+- **Never backwards.** An SDK swaps only to a bundle whose `(from_commit_time, from_commit)` is
+  greater than the one it serves, and ignores an older one (D-034). A rollback is a new commit —
+  `git revert` — never a force-push of the control ref to an older commit.
 - **Published SLA, for our hop only:** p99 < 2 s from *webhook receipt* to connected SDKs
   serving the new version. The `git push → webhook delivery` leg belongs to the Git
   provider and is documented as out of scope — GitHub makes no commitment there. The SLA is
