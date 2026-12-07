@@ -83,11 +83,12 @@ promptfs/
 │   │                     # NO git2 · NO tokio · NO network · sync and pure
 │   ├── promptfs-server/  # core + git2 + axum + moka + webhooks + SSE
 │   │                     # binary also hosts `promptfs pull` (HTTP client mode)
-│   └── promptfs-py/      # core + pyo3 → abi3 wheel
+│   ├── promptfs-py/      # core + pyo3 → abi3 wheel
+│   └── promptfs-wasm/    # core + wasm-bindgen → the TypeScript SDK's module (D-043)
 ├── studio/               # React 18 + TS + Vite + Tailwind + Monaco
 ├── sdks/
 │   ├── python/           # idiomatic wrapper over promptfs-py
-│   └── typescript/       # phase 4b, core via wasm
+│   └── typescript/       # npm `promptfs`, Node + browsers, core via wasm (D-043)
 └── fixtures/             # sample prompt repos used by tests
 ```
 
@@ -112,6 +113,7 @@ dependency, for code that never reads a repo.
 | Static assets | `rust-embed` | Studio build embedded at compile time |
 | Python bindings | `pyo3` + `maturin`, `abi3` | One wheel per platform covers Python 3.8+ |
 | Wheel CI | `cibuildwheel` | ~5 artifacts per release |
+| TypeScript bindings | `wasm-bindgen` (`--target web`), no `wasm-pack` | One module for Node and browsers. See D-043 |
 | Frontend | React 18, TypeScript, Vite, Tailwind | |
 | Editor | `@monaco-editor/react` | Diff view included |
 | Client state | TanStack Query (server) + Zustand (UI) | |
@@ -222,6 +224,9 @@ cargo run -p promptfs-server -- render FILE --vars-file v.json [--messages]
 
 cd sdks/python && python -m venv .venv && .venv/bin/pip install maturin \
   && .venv/bin/maturin develop --extras test && .venv/bin/python -m pytest -q tests   # D-039
+
+cd sdks/typescript && npm ci && npm run build && npm test          # D-043; needs wasm-bindgen-cli 0.2.130
+cd sdks/typescript && npm run test:browser                           # same module in headless Chromium
 
 cd studio && npm run dev          # phase 3: Studio dev server (proxies to :8080)
 cd studio && npm run build        # phase 3: produces studio/dist/, consumed by rust-embed

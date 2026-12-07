@@ -1,0 +1,69 @@
+{
+  "name": "promptfs",
+  "version": "0.1.0",
+  "description": "Git-managed prompts, rendered in your own process: the PromptFS core as WebAssembly, for Node and browsers.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/netsirius/promptfs.git",
+    "directory": "sdks/typescript"
+  },
+  "keywords": [
+    "prompts",
+    "llm",
+    "jinja",
+    "git",
+    "wasm",
+    "opentelemetry"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "./dist/node.js"
+  ],
+  "exports": {
+    ".": {
+      "node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./promptfs_wasm_bg.wasm": "./wasm/promptfs_wasm_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/node.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "wasm/promptfs_wasm.js",
+    "wasm/promptfs_wasm_bg.wasm"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build:wasm": "sh scripts/build-wasm.sh",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "npm run build:wasm && npm run build:ts",
+    "test": "node --test test/client.test.mjs",
+    "test:browser": "node test/browser/run.mjs",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "@opentelemetry/api": "^1.4.0"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/context-async-hooks": "^2.0.0",
+    "@opentelemetry/sdk-trace-base": "^2.0.0",
+    "@types/node": "^22.0.0",
+    "playwright": "^1.65.2",
+    "typescript": "^5.9.0"
+  }
+}
