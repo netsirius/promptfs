@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Serve sdks/typescript over HTTP after `npm run build` (e.g. `npx serve .`) and open
+     /examples/browser.html. With a bundler, `import { init, Client } from "promptfs"`. -->
+<meta charset="utf-8" />
+<title>promptfs in the browser</title>
+<pre id="out">loading…</pre>
+<script type="module">
+  import { init, Client } from "../dist/browser.js";
+
+  await init(); // compiles the .wasm next to the module, once
+  const client = new Client(await (await fetch("./promptfs.bundle.json")).text());
+  const p = client.renderMessages(
+    "support/reply",
+    { question: "¿Dónde está mi pedido?", customer_tier: "gold" },
+    { routingKey: "session-1" },
+  );
+  document.getElementById("out").textContent = JSON.stringify(
+    { resolvedRef: p.resolvedRef, model: p.model, messages: p.messages },
+    null,
+    2,
+  );
+</script>

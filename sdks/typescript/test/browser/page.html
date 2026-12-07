@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>promptfs browser check</title>
+<script type="module">
+  import { init, Client, PromptNotDeployed } from "/dist/browser.js";
+  import { bundle } from "/test/fixture.mjs";
+
+  try {
+    let refusedBeforeInit = false;
+    try {
+      new Client(bundle());
+    } catch (error) {
+      refusedBeforeInit = error instanceof TypeError;
+    }
+    await init();
+    const client = new Client(bundle());
+    const body = client.render("support/classifier", { user_input: "a & b" }, { routingKey: "k-1" });
+    const chat = client.renderMessages("support/classifier", { user_input: "Hi" }, { routingKey: "k-1" });
+    let notDeployed = false;
+    try {
+      client.render("support/nope", {}, { routingKey: "k" });
+    } catch (error) {
+      notDeployed = error instanceof PromptNotDeployed;
+    }
+    window.outcome = {
+      refusedBeforeInit,
+      environment: client.environment,
+      body: body.body,
+      resolvedRef: body.resolvedRef,
+      roles: chat.messages && chat.messages.map((m) => m.role),
+      notDeployed,
+    };
+  } catch (error) {
+    window.outcome = { error: String(error) };
+  }
+</script>
