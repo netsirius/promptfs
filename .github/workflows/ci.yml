@@ -50,7 +50,7 @@ jobs:
       # The oldest CPython the abi3 wheel claims: a 3.10+ idiom in the SDK fails here first.
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.9"
+          python-version: "3.10"
       - name: build and test the wheel
         working-directory: sdks/python
         run: |

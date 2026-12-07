@@ -977,7 +977,8 @@ and `Client.feedback` adds a GenAI `gen_ai.evaluation.result` event. `PROMPTFS_T
 `PROMPTFS_EXPOSURE_EVENTS=off` switch them off; `span_attributes=` and `on_render` extend them.
 Telemetry and listeners swallow their own errors: neither can fail a render.
 
-The wheel targets abi3 from CPython 3.9: pyo3 0.30 no longer builds for 3.8.
+The wheel targets abi3 from CPython 3.10: the oldest version the CI runners still install, so the
+oldest we can test. A floor we do not test is a promise we cannot keep.
 
 **Rejected:** the client in Rust — the routing key and telemetry need the interpreter's own
 `contextvars` and `opentelemetry`, which Rust would reach only through Python calls anyway. A hard
