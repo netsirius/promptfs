@@ -678,7 +678,7 @@ return to `Lenient`.
 
 ## D-030 · Routing hashes the prompt address and the key with FNV-1a, 64-bit
 
-**Date:** 2026-10-03 · **Status:** accepted · **Touches:** invariant 4, consumer contract
+**Date:** 2026-10-03 · **Status:** accepted; the reduction modulo `total_weight` is superseded by D-032 · **Touches:** invariant 4, consumer contract
 
 A deployment picks its target from `fnv1a_64(address ‖ 0x00 ‖ routing_key) % total_weight`,
 where `address` is `<namespace>/<name>`. Targets own consecutive slices of `0..total_weight` in
@@ -731,3 +731,37 @@ with no version skew at all — the author sees two entries and the router obeys
 
 **Would invalidate this:** repositories large enough that one team's typo blocking another team's
 rollout is real friction. The answer then is per-namespace files, not partial loading.
+
+---
+
+## D-032 · Routing reduces the hash to a fixed space of 10,000 buckets
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** invariant 4, consumer contract, D-030
+
+A key's bucket is `fnv1a_64(address ‖ 0x00 ‖ routing_key) % 10_000`. The weights only decide who
+owns each bucket: targets own consecutive slices of `0..10_000` in declaration order, each ending
+at `cumulative_weight * 10_000 / total_weight`, rounded down. A target with a positive weight too
+small to own one bucket fails the deployment (`BelowResolution`) instead of being silently never
+picked. The hash and its byte layout are unchanged from D-030.
+
+**Rejected:** D-030's reduction modulo `total_weight`. Also rejected: a larger space such as
+`2^32`, and keeping the modulo while requiring weights to sum to 100.
+
+**Why:** with the modulo, the point a key lands on depends on the total weight. An author who
+ramps a canary by rewriting `9:1` as `4:1` changes the total from 10 to 5, and almost every key
+moves — including keys that were already in the canary and now go back to stable. That is
+exactly what a canary ramp or a per-customer A/B cannot tolerate: a user who saw the new version
+sees the old one again, and an experiment's groups are reshuffled halfway through. With a fixed
+space a key's bucket never changes, so widening the canary's slice only moves keys into it.
+`ramping_a_canary_up_never_moves_a_key_back_to_stable` pins that property across rewritten
+totals. Requiring weights to sum to 100 would fix it too, but turns "weights need not sum to 100"
+into a breaking contract change and a parse error for files that are valid today. 10,000 buckets
+gives 0.01% resolution, which is finer than anyone splits traffic, and keeps the bucket readable
+as a percentage with two decimals; a larger space buys resolution nobody uses.
+
+Consequence: every key re-routes once when this ships, since its point is now taken modulo a
+different number. No wheel has been published yet, so nothing in the wild depends on D-030's
+points. After the first wheel this is frozen with the hash (D-008).
+
+**Would invalidate this:** a real need to split traffic below 0.01%, which would mean a new space
+behind a new bundle format version.

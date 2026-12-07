@@ -13,7 +13,13 @@ pub enum RouteError {
     BareRef { git_ref: String },
     #[error("deployment has no target with a weight above zero")]
     NoWeight,
+    #[error("target {git_ref} has a weight too small to own one of the {BUCKETS} buckets")]
+    BelowResolution { git_ref: String },
 }
+
+/// The fixed space every routing key lands in, whatever the weights. Fixed so that changing a
+/// weight moves only the keys at a slice boundary. Contract, like the hash. See D-032.
+pub const BUCKETS: u64 = 10_000;
 
 /// A fully-qualified Git reference — `tags/v1.2.0`, `heads/main`. A bare `v1.2.0` is
 /// ambiguous between a tag and a branch, so it does not parse.
@@ -64,50 +70,72 @@ pub struct Deployment {
     /// select independent sets of traces. See D-030.
     prompt: String,
     targets: Vec<Target>,
-    /// `u64` so that no list of `u32` weights can overflow it.
-    total_weight: u64,
+    /// Where each target's slice of `0..BUCKETS` ends, parallel to `targets`. Computed once
+    /// here so that picking does no division (invariant 6).
+    bucket_ends: Vec<u64>,
 }
 
 impl Deployment {
     pub fn new(prompt: &str, targets: Vec<Target>) -> Result<Self, RouteError> {
-        let total_weight = targets.iter().map(|t| u64::from(t.weight)).sum();
+        let total_weight: u64 = targets.iter().map(|t| u64::from(t.weight)).sum();
         if total_weight == 0 {
             return Err(RouteError::NoWeight);
+        }
+        let mut bucket_ends = Vec::with_capacity(targets.len());
+        let (mut cumulative_weight, mut slice_start) = (0, 0);
+        for target in &targets {
+            cumulative_weight += u64::from(target.weight);
+            let slice_end = scale_to_buckets(cumulative_weight, total_weight);
+            // A weight of zero is a declared target that is never picked; a positive weight
+            // that rounds to no bucket would be the same thing, silently. See D-032.
+            if target.weight > 0 && slice_end == slice_start {
+                return Err(RouteError::BelowResolution {
+                    git_ref: target.git_ref.as_str().to_string(),
+                });
+            }
+            bucket_ends.push(slice_end);
+            slice_start = slice_end;
         }
         Ok(Self {
             prompt: prompt.to_string(),
             targets,
-            total_weight,
+            bucket_ends,
         })
     }
 
     /// The same key always picks the same target; across many keys, picks land on the weights.
     pub fn pick(&self, key: RoutingKey<'_>) -> &Target {
-        self.target_at(self.point(key))
+        self.target_at(self.bucket(key))
     }
 
-    /// Where `key` lands in `0..total_weight`. The hashed bytes are the prompt address, a NUL,
-    /// then the key — streamed, never concatenated. That byte layout is contract, like the hash.
-    fn point(&self, key: RoutingKey<'_>) -> u64 {
+    /// Where `key` lands in `0..BUCKETS`. The hashed bytes are the prompt address, a NUL, then
+    /// the key — streamed, never concatenated. That byte layout is contract, like the hash.
+    fn bucket(&self, key: RoutingKey<'_>) -> u64 {
         // NUL cannot occur in a path, so no prompt/key split can collide with another.
         let bytes = self.prompt.bytes().chain([0]).chain(key.0.bytes());
-        fnv1a_64(bytes) % self.total_weight
+        fnv1a_64(bytes) % BUCKETS
     }
 
-    /// The target whose slice of `0..total_weight` contains `point`. Targets own consecutive
-    /// slices in declaration order, each as wide as its weight: weights `[1, 3]` give the first
-    /// target `0` and the second `1..=3`.
-    fn target_at(&self, point: u64) -> &Target {
-        let mut slice_end = 0;
-        for target in &self.targets {
-            slice_end += u64::from(target.weight);
+    /// The target whose slice of `0..BUCKETS` contains `bucket`. Targets own consecutive
+    /// slices in declaration order, each as wide as its share of the total weight: weights
+    /// `[1, 3]` give the first target `0..2_500` and the second `2_500..10_000`.
+    fn target_at(&self, bucket: u64) -> &Target {
+        for (target, &slice_end) in self.targets.iter().zip(&self.bucket_ends) {
             // `<`, not `<=`: `slice_end` is where the next target's slice starts.
-            if point < slice_end {
+            if bucket < slice_end {
                 return target;
             }
         }
-        unreachable!("pick reduces point modulo total_weight, the sum of every slice")
+        unreachable!("the last slice ends at BUCKETS and bucket is reduced modulo BUCKETS")
     }
+}
+
+/// `cumulative_weight / total_weight` of the bucket space, rounded down. The last target's
+/// end is exactly `BUCKETS`, so every bucket belongs to some target.
+fn scale_to_buckets(cumulative_weight: u64, total_weight: u64) -> u64 {
+    // u128: a sum of u32 weights times BUCKETS can exceed u64 for long target lists.
+    let scaled = u128::from(cumulative_weight) * u128::from(BUCKETS) / u128::from(total_weight);
+    u64::try_from(scaled).expect("cumulative_weight <= total_weight, so scaled <= BUCKETS")
 }
 
 /// FNV-1a, 64-bit, as published. Its constants are the contract: changing either re-routes
@@ -200,32 +228,83 @@ mod tests {
     fn slice_boundaries_follow_the_weights() {
         let deployment = deployment(&[(STABLE, 1), (CANARY, 3)]);
         assert_eq!(deployment.target_at(0).git_ref.as_str(), STABLE);
-        assert_eq!(deployment.target_at(1).git_ref.as_str(), CANARY);
-        assert_eq!(deployment.target_at(3).git_ref.as_str(), CANARY);
+        assert_eq!(deployment.target_at(2_499).git_ref.as_str(), STABLE);
+        assert_eq!(deployment.target_at(2_500).git_ref.as_str(), CANARY);
+        assert_eq!(deployment.target_at(BUCKETS - 1).git_ref.as_str(), CANARY);
     }
 
     #[test]
     fn a_zero_weight_target_is_never_picked() {
         let deployment = deployment(&[(STABLE, 2), (CANARY, 0), ("heads/main", 2)]);
-        let picked: Vec<&str> = (0..4)
-            .map(|point| deployment.target_at(point).git_ref.as_str())
+        let picked: Vec<&str> = [0, 4_999, 5_000, BUCKETS - 1]
+            .into_iter()
+            .map(|bucket| deployment.target_at(bucket).git_ref.as_str())
             .collect();
         assert_eq!(picked, [STABLE, STABLE, "heads/main", "heads/main"]);
     }
 
-    /// Pins the hashed byte layout: these points were computed independently, outside Rust.
-    /// If one moves, every trace in production is re-routed.
     #[test]
-    fn the_point_depends_on_the_prompt_and_the_key() {
+    fn a_weight_too_small_for_one_bucket_cannot_be_built() {
+        let err = Deployment::new(CLASSIFIER, vec![target(STABLE, 1), target(CANARY, 20_000)])
+            .expect_err("1 in 20,001 owns no bucket");
+        assert_eq!(
+            err,
+            RouteError::BelowResolution {
+                git_ref: STABLE.to_string()
+            }
+        );
+    }
+
+    fn canary_keys(weights: [u32; 2]) -> Vec<bool> {
+        let deployment = deployment(&[(STABLE, weights[0]), (CANARY, weights[1])]);
+        (0..10_000)
+            .map(|i| {
+                let key = format!("trace-{i}");
+                deployment.pick(RoutingKey::new(&key)).git_ref.as_str() == CANARY
+            })
+            .collect()
+    }
+
+    /// The property D-032 exists for. Ramping the canary up must only ever move keys into it,
+    /// including when the author rewrites the weights with a different total: 9:1 → 4:1 → 3:1
+    /// re-routed most keys while the hash was reduced modulo the total weight.
+    #[test]
+    fn ramping_a_canary_up_never_moves_a_key_back_to_stable() {
+        let ramp = [[95, 5], [9, 1], [85, 15], [4, 1], [3, 1], [7, 3], [1, 1]];
+        for pair in ramp.windows(2) {
+            let (before, after) = (canary_keys(pair[0]), canary_keys(pair[1]));
+            let moved_back = before
+                .iter()
+                .zip(&after)
+                .filter(|&(&b, &a)| b && !a)
+                .count();
+            assert_eq!(moved_back, 0, "{:?} -> {:?}", pair[0], pair[1]);
+        }
+    }
+
+    /// Pins the hashed byte layout and the bucket space: these buckets were computed
+    /// independently, outside Rust. If one moves, every trace in production is re-routed.
+    #[test]
+    fn the_bucket_depends_on_the_prompt_and_the_key() {
         let key = RoutingKey::new(TRACE_ID);
         assert_eq!(
-            deployment_of(CLASSIFIER, &[(STABLE, 90), (CANARY, 10)]).point(key),
-            47
+            deployment_of(CLASSIFIER, &[(STABLE, 90), (CANARY, 10)]).bucket(key),
+            2_947
         );
         assert_eq!(
-            deployment_of(RESPONDER, &[(STABLE, 90), (CANARY, 10)]).point(key),
-            72
+            deployment_of(RESPONDER, &[(STABLE, 90), (CANARY, 10)]).bucket(key),
+            8_272
         );
+    }
+
+    /// The bucket comes from the hash alone: the weights decide only who owns it.
+    #[test]
+    fn the_bucket_does_not_depend_on_the_weights() {
+        let key = RoutingKey::new(TRACE_ID);
+        for weights in [[90, 10], [9, 1], [1, 3], [1, 0]] {
+            let deployment = deployment(&[(STABLE, weights[0]), (CANARY, weights[1])]);
+            assert_eq!(deployment.bucket(key), 2_947, "{weights:?}");
+        }
     }
 
     /// Two 10% canaries share ~1% of traces when independent, all 10% when the hash ignores
