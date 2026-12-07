@@ -1349,3 +1349,47 @@ cover the file-based tools we compete with (dotprompt, Prompty) and the most use
 
 **Would invalidate this:** a format adding control flow that has no Jinja equivalent. Then that
 construct joins the refused list, by name.
+
+---
+
+## D-047 · Framework adapters are modules of the SDKs, not packages, and return the framework's types
+
+**Date:** 2026-12-07 · **Status:** accepted · **Touches:** D-033, D-038, D-039, D-043
+
+The roadmap called for adapters "in separate packages". They ship as modules of the SDK instead:
+
+- **Python.**
+  - `promptfs.openai` gives `chat_completion_args`, `responses_args` and `chat_messages`, as plain
+    dicts with no dependency.
+  - `promptfs.langchain` gives `to_messages`, and `prompt_runnable`, a Runnable that returns a
+    `ChatPromptValue` and composes with `|` like a `ChatPromptTemplate`. It is the
+    `promptfs[langchain]` extra (`langchain-core`).
+  - `promptfs.llamaindex` gives `to_chat_messages`. It is the `promptfs[llamaindex]` extra
+    (`llama-index-core`).
+- **TypeScript.** `openAIChatArgs`, `openAIResponsesArgs`, `openAIMessages` and `aiSdkArgs`
+  (Vercel AI SDK), all plain objects.
+
+**The rules every adapter follows:**
+- A `render()` body is one user message (D-035).
+- For OpenAI, the prompt's `model`, `temperature` and `config` go in as written (D-033), and any
+  argument the caller passes wins. The AI SDK gets `messages` and `temperature` only, because its
+  option names differ from the providers' own.
+- The version is not put on the messages. LlamaIndex's OpenAI integration sends
+  `additional_kwargs` to the API as they are, and LangChain integrations vary. Attribution stays
+  on the span the client already stamps (D-038).
+
+**Rejected:**
+- *A package per framework* (`promptfs-langchain`, …). Each would be a release, a version matrix
+  and a PyPI name to keep, for files of twenty lines. Optional imports give the same isolation:
+  `import promptfs` loads no framework, and a test checks it.
+- *A LangChain `BasePromptTemplate` subclass.* Its API (`input_variables`, `partial`, `format`)
+  assumes the template is LangChain's to render. A Runnable over the client keeps routing and
+  telemetry in one place.
+- *Depending on `openai` or `ai`.* They are only needed to build an argument dict.
+
+Also in this change: the Python binding now reports `temperature` as the shortest decimal of the
+f32, so `0.1` is `0.1` and not `0.10000000149011612`. This matches the TypeScript SDK.
+
+**Would invalidate this:** an adapter growing past a thin conversion, for example LangChain
+callbacks or a LlamaIndex `PromptTemplate` with its own lifecycle. That adapter then moves to its
+own package.
