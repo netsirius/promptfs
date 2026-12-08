@@ -102,7 +102,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
 
 fn build(repo: &Repository, options: &Options) -> Result<promptfs_core::Bundle, String> {
     let control = options.control.as_str();
-    let commit = git::resolve_ref(repo, control).map_err(|e| e.to_string())?;
+    let commit = git::resolve_ref(repo, &options.control).map_err(|e| e.to_string())?;
     let deployments =
         git::read_path(repo, &commit, control, DEPLOYMENTS_PATH).map_err(|e| e.to_string())?;
     let parsed = Deployments::parse(&deployments.source)
@@ -126,7 +126,7 @@ struct GitReader<'r> {
 
 impl SourceReader for GitReader<'_> {
     fn read(&mut self, target: &GitRef, path: &str) -> Result<SourceAt, String> {
-        git::read_at(self.repo, target.as_str(), path).map_err(|e| e.to_string())
+        git::read_at(self.repo, target, path).map_err(|e| e.to_string())
     }
 
     fn read_at_commit(&mut self, commit: &str, path: &str) -> Result<String, String> {

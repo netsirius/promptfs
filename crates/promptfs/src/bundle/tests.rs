@@ -1,6 +1,4 @@
-//! `promptfs bundle` against bare fixture repos built with `git2`. The end-to-end tests need
-//! `resolve_ref` (docs/phase-1.md task 7) and are ignored until it lands: run them with
-//! `cargo test -p promptfs bundle -- --include-ignored`.
+//! `promptfs bundle` against bare fixture repos built with `git2`.
 
 use git2::{Oid, Repository, Signature, build::TreeUpdateBuilder};
 use serde_json::Value;
@@ -128,7 +126,6 @@ fn commit(repo: &Repository, files: &[(&str, &str)]) -> Oid {
 }
 
 #[test]
-#[ignore = "needs resolve_ref (docs/phase-1.md task 7)"]
 fn each_target_ships_the_source_at_its_own_ref() {
     let fixture = Fixture::new(&prompt("Classify it, briefly."));
     let (code, out, err) = fixture.bundle(&[]);
@@ -154,7 +151,6 @@ fn each_target_ships_the_source_at_its_own_ref() {
 }
 
 #[test]
-#[ignore = "needs resolve_ref (docs/phase-1.md task 7)"]
 fn a_broken_target_ships_as_an_error_and_fails_the_command() {
     let fixture = Fixture::new("---\nname: classifier\n---\n{{ unclosed\n");
     let dir = TempDir::new().unwrap();

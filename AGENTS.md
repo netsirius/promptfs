@@ -55,8 +55,7 @@ one `Ruleset` per environment (D-031), and a ruleset resolves a prompt and routi
 target, stably and by weight (D-030, D-032). The `promptfs` binary (D-044) has the offline
 `check` and `render` subcommands (D-036), `diff`, the pull-request review that the root
 `action.yml` GitHub Action posts (D-045), `import`, which converts dotprompt, Prompty and
-Langfuse prompts into ours (D-046), `bundle`, which builds an SDK's bundle from Git and
-waits on `resolve_ref` (task 7), `eval`, which runs each prompt's `.eval.yaml` cases (D-041), and
+Langfuse prompts into ours (D-046), `bundle`, which builds an SDK's bundle from Git, `eval`, which runs each prompt's `.eval.yaml` cases (D-041), and
 `rollback` / `promote`, which rewrite `deployments.yaml` and publish it through `git2` as a commit
 or a GitHub pull request; the Alertmanager webhook logic behind them is framework-free and waits
 for the HTTP server (D-042). No `axum` yet.
@@ -233,7 +232,7 @@ Equally public, and equally unchangeable once a wheel is on PyPI. Full detail in
 ## Commands
 
 The three `cargo` checks run today and must stay green. `promptfs serve` says it is not built
-until tasks 7–8 land, and `promptfs bundle` waits on task 7; the Studio commands are phase 3.
+until task 8 lands; the Studio commands are phase 3.
 
 ```bash
 cargo test --workspace
@@ -241,8 +240,8 @@ cargo clippy --workspace -- -D warnings
 cargo fmt
 
 cargo install --path crates/promptfs                         # the `promptfs` binary
-cargo run -p promptfs -- bundle --env production --out bundle.json  # D-044; needs task 7
-cargo run -p promptfs -- serve                               # optional server, tasks 7–8
+cargo run -p promptfs -- bundle --env production --out bundle.json  # D-044
+cargo run -p promptfs -- serve                               # optional server, task 8
 cargo run -p promptfs -- check DIR                    # compile every prompt (D-036)
 cargo run -p promptfs -- render FILE --vars-file v.json [--messages]
 cargo run -p promptfs -- eval DIR [--junit j.xml] [--json r.json] [--live]  # D-041
