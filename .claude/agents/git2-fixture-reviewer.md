@@ -36,11 +36,11 @@ and the gap only appears against a real repo:
 
 | Shape | Example | Fixture must create |
 |---|---|---|
-| Tag | `tags/v1.2.0` | an actual tag object or lightweight tag |
+| Lightweight tag | `tags/v1.0.0` | a lightweight tag (`tag_lightweight`) |
+| Annotated tag | `tags/v1.1.0` | an annotated tag object (`repo.tag`) |
 | Branch | `heads/main`, `heads/canary-gpt4o` | a branch ref |
-| Commit | a raw SHA | resolvable directly |
 
-Flag a test module where every fixture creates only branches. That is the most common version
+Refs are always names (`tags/…` or `heads/…`), never a raw SHA (D-051). Flag a test module where every fixture creates only branches. That is the most common version
 of this gap, and the tag path is the one production uses for `production` environments.
 
 Also check **annotated vs lightweight tags** are both handled if the code peels tag objects —

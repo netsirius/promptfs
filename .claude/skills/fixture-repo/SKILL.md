@@ -25,17 +25,19 @@ Examples:
 
 ## What to produce
 
-Copy [`template.rs`](template.rs) into the test module and adapt it. Keep the builder shape —
-it exists so every fixture in the suite creates the same ref shapes and the coverage gap
+Add or reuse a fixture directory under `fixtures/` and load it into a bare `TempDir` repository
+with `test_repo::load_fixture` (see `crates/promptfs/src/test_repo.rs`). [`template.rs`](template.rs)
+shows the standalone `git2` builder pattern. Keep the same ref shapes so the coverage gap
 `git2-fixture-reviewer` looks for cannot open silently.
 
 ## Rules the generated fixture must follow
 
 1. **Bare repo.** Production reads bare clones. A fixture with a working tree can pass on
    path-based reads that break against the real thing. Use `Repository::init_bare`.
-2. **All three ref shapes, unless the test is explicitly about one.** A tag (`tags/v1.0.0`),
-   a branch (`heads/main`), and the raw commit SHA. Fixtures that only ever create branches
-   are how the tag-resolution path ships untested.
+2. **All three ref shapes, unless the test is explicitly about one.** A branch (`heads/main`),
+   a lightweight tag (`tags/v1.0.0`), and an annotated tag (`tags/v1.1.0`) — never a raw SHA
+   (D-051). Fixtures that only ever create branches are how the tag-resolution path ships
+   untested.
 3. **Fully-qualified refs everywhere** — `heads/main`, never `main`; `tags/v1.0.0`, never
    `v1.0.0`. In the fixture *and* in the assertions. A test that accepts a bare name teaches
    the parser to accept one.

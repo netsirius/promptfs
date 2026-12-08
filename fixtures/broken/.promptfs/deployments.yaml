@@ -1,0 +1,23 @@
+deployments:
+  support/classifier:
+    environments:
+      production:
+        targets:
+          - ref: "heads/main"
+            weight: 100
+      staging:
+        targets:
+          - ref: "tags/v9.9.9"
+            weight: 1
+  support/unterminated:
+    environments:
+      production:
+        targets:
+          - ref: "heads/main"
+            weight: 1
+  support/uncompilable:
+    environments:
+      production:
+        targets:
+          - ref: "heads/main"
+            weight: 1

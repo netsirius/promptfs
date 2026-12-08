@@ -16,7 +16,7 @@ Task numbers here predate the issues and are offset by one — use this table:
 | 6 · Router | [#5](https://github.com/netsirius/promptfs/issues/5) | done |
 | 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | done |
 | 8 · axum | [#7](https://github.com/netsirius/promptfs/issues/7) | done |
-| 9 · Fixtures and tests | [#8](https://github.com/netsirius/promptfs/issues/8) | todo |
+| 9 · Fixtures and tests | [#8](https://github.com/netsirius/promptfs/issues/8) | done |
 
 ## Protocol
 
@@ -295,7 +295,7 @@ returns a 4xx naming the file and line — never a 500, never a panic.
 
 ### 9 · Fixtures and tests
 
-**Owner:** shared  ·  **Status:** todo
+**Owner:** shared  ·  **Status:** done
 **Crate:** both · **Invariants:** all · **Depends on:** 7
 
 Fixture repos built with `git2` in-test, per the `fixture-repo` skill. Run `/contract-check`
@@ -304,3 +304,8 @@ against each generated fixture and `git2-fixture-reviewer` over the test modules
 Router unit tests live in `promptfs-core` and need no repo at all — the router takes a
 deserialized ruleset. Only the path from a real `.promptfs/deployments.yaml` in a tree to a
 resolved ref belongs in a Git fixture.
+
+**Progress.** `fixtures/{simple,canary,broken}` are loaded into bare repos by
+`test_repo::load_fixture`, `promptfs check` runs on each in `crates/promptfs/src/fixture_tests.rs`,
+and `.claude/skills/contract-check/validate.sh` is fixed (`simple`, `canary` and `examples/support`
+pass; `broken` fails only on its seeded unterminated frontmatter).

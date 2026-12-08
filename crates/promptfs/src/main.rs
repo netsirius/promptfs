@@ -13,6 +13,8 @@ mod bundle;
 mod cli;
 mod diff;
 mod eval;
+#[cfg(test)]
+mod fixture_tests;
 mod git;
 mod import;
 pub mod rollout;

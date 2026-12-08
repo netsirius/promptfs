@@ -9,8 +9,9 @@
 #
 # ponytail: line-oriented grep/awk, not a YAML parser. pyyaml is not in the stdlib and a
 # skill helper should not need a pip install. It assumes the canonical 2-space indentation
-# from docs/architecture.md §4. Once the Rust crate exists, serde_yaml can do this properly
-# in a #[test] and this script becomes the pre-commit convenience copy.
+# from docs/architecture.md §4. The authoritative check is now `promptfs check`, run against
+# `fixtures/` in crates/promptfs/src/fixture_tests.rs; this script stays as a quick
+# pre-commit copy.
 set -u
 
 fail=0
@@ -25,13 +26,26 @@ ok()   { printf '  \033[32m ok \033[0m %s\n' "$*"; }
 # validate_weights <label> <weight>...
 #
 # Called once per <prompt, environment> pair with that environment's target weights.
-# Print a reason and `return 1` to reject; `return 0` to accept.
-#
-# TODO(human)
+# Mirrors `promptfs check`, which is authoritative: non-negative integers with sum > 0.
 validate_weights() {
   local label="$1"; shift
-  warn "$label: weight rule not implemented yet (weights: $*)"
-  return 0
+  local total=0 w bad=0
+  for w in "$@"; do
+    case "$w" in
+      ''|*[!0-9]*)
+        err "$label: weight '$w' is not a non-negative integer"
+        bad=1
+        ;;
+      *)
+        total=$((total + w))
+        ;;
+    esac
+  done
+  if [ "$bad" -eq 0 ] && [ "$total" -le 0 ]; then
+    err "$label: no target with a weight above zero"
+    return 1
+  fi
+  return "$bad"
 }
 
 # ---------------------------------------------------------------------------
@@ -97,12 +111,12 @@ check_deployments() {
   local root="$1" dep="$1/.promptfs/deployments.yaml"
   [ -f "$dep" ] || return 0
 
-  # Refs are ALWAYS fully qualified — tags/…, heads/… or a raw SHA. Never bare names.
+  # Refs are ALWAYS fully qualified — tags/… or heads/…, never bare names or SHAs (D-051).
   local bad
   bad=$(grep -nE '^[[:space:]]*-?[[:space:]]*ref:' "$dep" \
+        | sed 's/[[:space:]]*#.*$//' \
         | sed 's/[[:space:]]*$//' \
-        | grep -vE 'ref:[[:space:]]*"?(tags|heads)/[^"]+"?$' \
-        | grep -vE 'ref:[[:space:]]*"?[0-9a-f]{7,40}"?$' || true)
+        | grep -vE 'ref:[[:space:]]*"?(tags|heads)/[^"]+"?$' || true)
   if [ -n "$bad" ]; then
     printf '%s\n' "$bad" | while IFS= read -r line; do
       err "deployments.yaml:${line%%:*}: ref is not fully qualified — use tags/… or heads/…"
@@ -219,6 +233,29 @@ P
                   || { echo "  FAIL broken repo accepted"; failures=1; }
   for expect in "not fully qualified" "does not match filename" "missing required key 'model'"; do
     printf '%s' "$out" | grep -q "$expect" \
+      && echo "  ok  detected: $expect" \
+      || { echo "  FAIL undetected: $expect"; failures=1; }
+  done
+
+  local bad2="$tmp/bad2"
+  cp -R "$good" "$bad2"
+  cat >"$bad2/.promptfs/deployments.yaml" <<'D'
+deployments:
+  support/classifier:
+    environments:
+      production:
+        targets:
+          - ref: "4bf92f3577b34da6a3ce929d0e0e473600000000"
+            weight: 0
+          - ref: "heads/main"
+            weight: 0
+D
+  echo "== self-test: SHA ref and zero weights should fail =="
+  local out2; out2=$( fail=0; run "$bad2" 2>&1 ); rc=$?
+  [ "$rc" -ne 0 ] && echo "  ok  SHA/zero-weight repo rejected" \
+                  || { echo "  FAIL SHA/zero-weight repo accepted"; failures=1; }
+  for expect in "not fully qualified" "no target with a weight above zero"; do
+    printf '%s' "$out2" | grep -q "$expect" \
       && echo "  ok  detected: $expect" \
       || { echo "  FAIL undetected: $expect"; failures=1; }
   done
