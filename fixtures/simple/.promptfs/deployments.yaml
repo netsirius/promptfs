@@ -1,0 +1,7 @@
+deployments:
+  support/classifier:
+    environments:
+      production:
+        targets:
+          - ref: "heads/main"
+            weight: 100

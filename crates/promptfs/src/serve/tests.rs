@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::{listen_addr, load_state, router, trace_id};
-use crate::test_repo::commit;
+use crate::test_repo::{commit, load_fixture};
 
 const CLASSIFIER_V1: &str = "\
 ---
@@ -324,4 +324,51 @@ async fn messages_mode_returns_chat_messages_without_body() {
 #[test]
 fn server_binds_loopback_only() {
     assert!(listen_addr(8080).ip().is_loopback());
+}
+
+#[tokio::test]
+async fn serve_keeps_healthy_prompts_beside_broken_ones() {
+    let fixture = load_fixture("broken");
+    let control = GitRef::parse("heads/main").unwrap();
+    let state = load_state(fixture.dir.path(), &control).unwrap();
+    let app = router(Arc::new(state));
+
+    let post = |body: &str| {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/prompts/render")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+    };
+
+    let (status, raw) = post(
+        r#"{"prompt":"support/classifier","env":"production","routing_key":"k","variables":{"user_input":"ok"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+
+    for (prompt, file) in [
+        (
+            "support/uncompilable",
+            "prompts/support/uncompilable.prompt.md",
+        ),
+        (
+            "support/unterminated",
+            "prompts/support/unterminated.prompt.md",
+        ),
+    ] {
+        let body = format!(r#"{{"prompt":"{prompt}","env":"production","routing_key":"k"}}"#);
+        let (status, raw) = post(&body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{raw}");
+        let json: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(json["error"]["file"], file, "{raw}");
+    }
 }

@@ -60,6 +60,7 @@ Langfuse prompts into ours (D-046), `bundle`, which builds an SDK's bundle from 
 or a GitHub pull request; the Alertmanager webhook logic behind them is framework-free and waits
 to be wired into HTTP routes (D-042). `axum` has landed: `promptfs serve` exposes
 `POST /v1/prompts/render` on loopback from bundles built and loaded at startup (D-052).
+Fixture repositories under `fixtures/` back the Git-layer tests.
 Everything else below is decided but not built — this file records decisions already made
 so agents don't re-litigate them. Full spec, pipelines and rationale:
 [`docs/architecture.md`](docs/architecture.md) — read it on demand, not by default.
@@ -78,8 +79,8 @@ to the edge with a single `TODO(human)` and left unimplemented.
 
 ## Layout
 
-Target layout. Today only `Cargo.toml` and the two crates under `crates/` exist; the rest
-lands with its phase.
+Target layout. `crates/`, `sdks/`, `fixtures/` and `examples/` exist today; `studio/` lands in
+phase 3.
 
 ```
 promptfs/

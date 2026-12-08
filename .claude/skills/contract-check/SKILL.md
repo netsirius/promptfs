@@ -35,8 +35,9 @@ config.yaml                   optional (provider options)
 - The file sits under a namespace directory; prompts are addressed `<namespace>/<name>`.
 
 **deployments.yaml**
-- Every `ref:` is **fully qualified** — `tags/…`, `heads/…`, or a raw SHA. Never a bare name.
-- Weights per `<prompt, environment>` are handed to `validate_weights()` in the script.
+- Every `ref:` is **fully qualified** — `tags/…` or `heads/…`, never a bare name or a SHA (D-051).
+- Weights per `<prompt, environment>` are checked by `validate_weights()` in the script:
+  non-negative integers with at least one above zero.
 
 ## When to reach for it
 
@@ -51,9 +52,9 @@ The script is line-oriented `grep`/`awk`, not a YAML parser — `pyyaml` is not 
 and a skill helper should not require a pip install. It assumes the canonical 2-space
 indentation from `docs/architecture.md` §4, so unusual-but-valid YAML can slip past.
 
-Once the Rust crate exists, `serde_yaml` should do this properly in a `#[test]` against
-`fixtures/`, and this script stays as the pre-commit convenience copy. Both are marked with
-`ponytail:` in the source.
+The authoritative check is `promptfs check`, run against `fixtures/` in
+`crates/promptfs/src/fixture_tests.rs`; this script stays as the quick pre-commit copy. Both
+are marked with `ponytail:` in the source.
 
 ## Related
 
