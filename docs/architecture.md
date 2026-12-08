@@ -186,7 +186,7 @@ deployments:
   support/classifier:
     environments:
       production:
-        strategy: canary
+        strategy: weighted      # optional; the only strategy, and the default (D-031)
         targets:
           - ref: "tags/v1.2.0"
             weight: 85

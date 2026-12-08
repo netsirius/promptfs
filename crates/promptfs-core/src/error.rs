@@ -71,7 +71,7 @@ pub enum PromptError {
     },
 }
 
-fn at_line(line: Option<usize>) -> String {
+pub(crate) fn at_line(line: Option<usize>) -> String {
     line.map_or_else(String::new, |line| format!(" at line {line}"))
 }
 

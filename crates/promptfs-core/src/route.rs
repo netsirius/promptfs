@@ -7,12 +7,16 @@
 use thiserror::Error;
 
 /// A deployment that cannot route: caught when it is built, so picking never fails.
-#[derive(Debug, Error, PartialEq)]
-pub enum RouteError {
+#[derive(Debug, Clone, Error, PartialEq)]
+pub enum DeploymentError {
     #[error("ref {git_ref} is not fully qualified: expected `tags/…` or `heads/…`")]
     BareRef { git_ref: String },
     #[error("deployment has no target with a weight above zero")]
     NoWeight,
+    /// Refused, never ignored: routing an unknown strategy by weight would send traffic where
+    /// its author did not intend, silently. See D-031.
+    #[error("strategy `{strategy}` is not supported by this version; only `weighted` is")]
+    UnknownStrategy { strategy: String },
 }
 
 /// A fully-qualified Git reference — `tags/v1.2.0`, `heads/main`. A bare `v1.2.0` is
@@ -21,13 +25,13 @@ pub enum RouteError {
 pub struct GitRef(String);
 
 impl GitRef {
-    pub fn parse(git_ref: &str) -> Result<Self, RouteError> {
+    pub fn parse(git_ref: &str) -> Result<Self, DeploymentError> {
         let short_name = git_ref
             .strip_prefix("tags/")
             .or_else(|| git_ref.strip_prefix("heads/"));
         match short_name {
             Some(name) if !name.is_empty() => Ok(Self(git_ref.to_string())),
-            _ => Err(RouteError::BareRef {
+            _ => Err(DeploymentError::BareRef {
                 git_ref: git_ref.to_string(),
             }),
         }
@@ -69,10 +73,10 @@ pub struct Deployment {
 }
 
 impl Deployment {
-    pub fn new(prompt: &str, targets: Vec<Target>) -> Result<Self, RouteError> {
+    pub fn new(prompt: &str, targets: Vec<Target>) -> Result<Self, DeploymentError> {
         let total_weight = targets.iter().map(|t| u64::from(t.weight)).sum();
         if total_weight == 0 {
-            return Err(RouteError::NoWeight);
+            return Err(DeploymentError::NoWeight);
         }
         Ok(Self {
             prompt: prompt.to_string(),
@@ -158,7 +162,7 @@ mod tests {
     fn a_bare_ref_does_not_parse() {
         for bare in ["v1.2.0", "main", "tags/", "refs/tags/v1.2.0"] {
             assert!(
-                matches!(GitRef::parse(bare), Err(RouteError::BareRef { .. })),
+                matches!(GitRef::parse(bare), Err(DeploymentError::BareRef { .. })),
                 "{bare}"
             );
         }
@@ -168,7 +172,7 @@ mod tests {
     fn a_deployment_with_no_weight_cannot_be_built() {
         let err =
             Deployment::new(CLASSIFIER, vec![target(STABLE, 0)]).expect_err("nothing to pick");
-        assert_eq!(err, RouteError::NoWeight);
+        assert_eq!(err, DeploymentError::NoWeight);
     }
 
     /// The assertion this task exists for: an aggregate split also passes with `rand()`.

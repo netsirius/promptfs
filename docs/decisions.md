@@ -705,3 +705,31 @@ keys, even when the weights are unchanged.
 
 **Would invalidate this:** a measured distribution problem on real routing keys — which would
 mean a new hash behind a new bundle format version, never a silent swap.
+
+---
+
+## D-031 · `strategy` is `weighted`, optional, and an unknown value fails that prompt
+
+**Date:** 2026-10-03 · **Status:** accepted · **Touches:** managed-repo contract, invariant 4, D-008
+
+`strategy` in `deployments.yaml` takes one value, `weighted`, and may be omitted, meaning the
+same. Weights already express every split in use: one target at any weight pins a version, 90/10
+is a canary, 34/33/33 is an A/B/C. Any other value fails that prompt's deployment in that
+environment with an error naming the value; the rest of the file keeps routing. Structural
+errors — not YAML, a weight that is not a number — fail the whole file, with its line.
+
+**Rejected:** dropping the field — weights express everything today, but a strategy added later
+would then reach every wheel already published, and each would route it by weight without a word.
+`canary` as the value — it is the example's spelling and misnames any split that is not a
+stable target plus a candidate. Ignoring an unknown value, the way unknown *fields* are ignored
+(D-021) — an unknown field changes nothing a prompt sends, an unknown strategy changes which
+version a request gets.
+
+**Why:** a wheel on PyPI cannot be made to upgrade (D-008), so the field has to exist, and be
+refused when unknown, before the first wheel ships; that is the only way a later strategy can
+reach an old wheel as a visible error instead of a silent misroute. The refusal is per prompt
+because the value is read as a string and checked per deployment — a serde enum would reject the
+whole file over one prompt.
+
+**Would invalidate this:** nothing short of a second strategy, which is added as a new value here,
+never by changing what `weighted` means.
