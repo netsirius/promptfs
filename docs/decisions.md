@@ -1545,3 +1545,27 @@ migrate from all have them. Reusing minijinja's own statements adds no syntax to
 **Would invalidate this:** a need to share partials across repositories. That is D-024's limit too,
 and it would be solved for both at once.
 
+---
+
+## D-051 · A ref is a name; a commit SHA is an output, never an input
+
+**Date:** 2026-12-08 · **Status:** accepted · **Touches:** managed-repo contract, task 7
+
+`resolve_ref` takes a `GitRef` (`tags/…` or `heads/…`) and resolves branches, lightweight tags
+and annotated tags alike. Commit SHAs appear in output (`commit`, `from_commit`), and reading at a
+known commit (such as a concept or partial at its prompt's commit) goes through the object id
+directly (`read_at_commit`), not through `resolve_ref`.
+
+**Rejected:**
+- *`commit/<40 hex>` as a target ref in `deployments.yaml`.* It widens the public contract forever
+  (D-008) and reads worse than a tag.
+- *A ref-or-SHA string parameter on `resolve_ref`.* No input path carries a SHA today, so it would
+  have no caller — and a `&str` cannot say at the type level that it wants `tags/v1.2.0` and not
+  `v1.2.0`.
+
+**Why:** no input carries a SHA; accepting one later is additive, while withdrawing it is impossible
+once a wheel ships.
+
+**Would invalidate this:** teams needing to pin an exact commit without tagging it. Then add
+`commit/<sha>` additively.
+

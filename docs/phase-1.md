@@ -14,7 +14,7 @@ Task numbers here predate the issues and are offset by one — use this table:
 | 4 · The compiled prompt | [#3](https://github.com/netsirius/promptfs/issues/3) | done |
 | 5 · Undefined and missing-input policy | [#4](https://github.com/netsirius/promptfs/issues/4) | done |
 | 6 · Router | [#5](https://github.com/netsirius/promptfs/issues/5) | done |
-| 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | scaffolded |
+| 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | done |
 | 8 · axum | [#7](https://github.com/netsirius/promptfs/issues/7) | todo |
 | 9 · Fixtures and tests | [#8](https://github.com/netsirius/promptfs/issues/8) | todo |
 
@@ -225,17 +225,15 @@ open, outside #5: a newtype for the prompt address.
 
 ### 7 · git2 — bare repo reads and ref resolution
 
-**Owner:** Héctor, agent writes everything around it  ·  **Status:** scaffolded
+**Owner:** Héctor, agent writes everything around it  ·  **Status:** done
 **Crate:** `promptfs` · **Invariants:** 1 · **Depends on:** 1
 
 Open a bare repo, resolve a fully-qualified ref to a commit, read a blob by path.
 
-**Scaffolded.** `crates/promptfs/src/git.rs` has the blob read (`read_path`, `read_at`) and the
-`TODO(human)` in `resolve_ref`. `promptfs bundle` (D-044) is its first caller and fails with a
-message naming this task until the gap is filled. The fixtures in `src/bundle/tests.rs` cover an
-annotated tag and a branch and are `#[ignore]`d until then; un-ignore them in the same change.
+**Progress.** `resolve_ref` landed in `crates/promptfs/src/git.rs` and takes a `GitRef`; the
+bundle fixtures are un-ignored.
 
-**Gap:** `fn resolve_ref(repo: &Repository, r: &str) -> Result<Commit, ServerError>`
+**Gap:** `fn resolve_ref<'r>(repo: &'r Repository, git_ref: &GitRef) -> Result<Commit<'r>, ServerError>`
 
 **Guidance.** This is the Git-internals lesson. libgit2's object model: a ref points at an
 object; an object is a commit, tree, blob or **tag**; a tree maps paths to entries; a blob is
@@ -254,8 +252,8 @@ Three traps, in the order you will hit them:
 3. **Bare repos have no working tree.** Anything path-based that reads from disk rather than
    from the object database will work locally and fail in production.
 
-**Done when:** the same function resolves a branch, a lightweight tag, an annotated tag and a
-raw SHA, with a fixture for each.
+**Done when:** the same function resolves a branch, a lightweight tag, an annotated tag ~~and a
+raw SHA~~ (dropped, see D-051), with a fixture for each.
 
 ---
 

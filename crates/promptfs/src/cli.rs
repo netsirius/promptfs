@@ -150,7 +150,7 @@ impl From<io::Error> for Failure {
 /// pretending the subcommand does not exist.
 fn serve(err: &mut dyn Write) -> i32 {
     let message = if cfg!(feature = "server") {
-        "promptfs serve: the HTTP server is not built yet (docs/phase-1.md tasks 7 and 8)"
+        "promptfs serve: the HTTP server is not built yet (docs/phase-1.md task 8)"
     } else {
         "promptfs serve: this build has no server; rebuild with the `server` feature"
     };
