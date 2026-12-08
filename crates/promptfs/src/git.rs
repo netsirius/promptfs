@@ -80,8 +80,10 @@ pub fn read_at(repo: &Repository, git_ref: &GitRef, path: &str) -> Result<Source
 
 #[cfg(test)]
 mod tests {
-    use git2::{Oid, Repository, Signature, build::TreeUpdateBuilder};
+    use git2::{Oid, Repository};
     use tempfile::TempDir;
+
+    use crate::test_repo::{commit, signature};
 
     use super::*;
 
@@ -100,8 +102,8 @@ mod tests {
         fn new() -> Self {
             let dir = TempDir::new().unwrap();
             let repo = Repository::init_bare(dir.path()).unwrap();
-            let commit_a = commit_on_main(&repo, &[(PROMPT_PATH, PROMPT_A)]);
-            let commit_b = commit_on_main(&repo, &[(PROMPT_PATH, PROMPT_B)]);
+            let commit_a = commit(&repo, &[(PROMPT_PATH, PROMPT_A)]);
+            let commit_b = commit(&repo, &[(PROMPT_PATH, PROMPT_B)]);
 
             {
                 let obj_a = repo.find_object(commit_a, None).unwrap();
@@ -123,50 +125,6 @@ mod tests {
                 commit_b,
             }
         }
-    }
-
-    fn signature() -> Signature<'static> {
-        Signature::new(
-            "PromptFS Fixture",
-            "fixture@promptfs.test",
-            &git2::Time::new(1_700_000_000, 0),
-        )
-        .unwrap()
-    }
-
-    fn commit_on_main(repo: &Repository, files: &[(&str, &str)]) -> Oid {
-        let parent = repo
-            .find_reference("refs/heads/main")
-            .ok()
-            .and_then(|r| r.peel_to_commit().ok());
-        let base = match &parent {
-            Some(commit) => commit.tree().unwrap(),
-            None => repo
-                .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
-                .unwrap(),
-        };
-        let mut update = TreeUpdateBuilder::new();
-        for (path, content) in files {
-            update.upsert(
-                *path,
-                repo.blob(content.as_bytes()).unwrap(),
-                git2::FileMode::Blob,
-            );
-        }
-        let tree = repo
-            .find_tree(update.create_updated(repo, &base).unwrap())
-            .unwrap();
-        let sig = signature();
-        let parents: Vec<_> = parent.iter().collect();
-        repo.commit(
-            Some("refs/heads/main"),
-            &sig,
-            &sig,
-            "fixture",
-            &tree,
-            &parents,
-        )
-        .unwrap()
     }
 
     #[test]

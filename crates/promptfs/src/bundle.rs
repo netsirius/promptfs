@@ -100,22 +100,44 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     }
 }
 
+/// Builds one bundle per declared environment at `control`. Used by `promptfs serve` so the
+/// server and `promptfs bundle` never drift (D-037, D-052).
+#[cfg(feature = "server")]
+pub fn build_all(
+    repo: &Repository,
+    control: &GitRef,
+) -> Result<Vec<promptfs_core::Bundle>, String> {
+    let (parsed, sha, time) = read_deployments(repo, control)?;
+    Ok(parsed
+        .rulesets()
+        .map(|ruleset| {
+            let at = ControlCommit { sha: &sha, time };
+            build_bundle(ruleset, at, GitReader { repo })
+        })
+        .collect())
+}
+
 fn build(repo: &Repository, options: &Options) -> Result<promptfs_core::Bundle, String> {
+    let (parsed, sha, time) = read_deployments(repo, &options.control)?;
     let control = options.control.as_str();
-    let commit = git::resolve_ref(repo, &options.control).map_err(|e| e.to_string())?;
-    let deployments =
-        git::read_path(repo, &commit, control, DEPLOYMENTS_PATH).map_err(|e| e.to_string())?;
-    let parsed = Deployments::parse(&deployments.source)
-        .map_err(|e| format!("{DEPLOYMENTS_PATH} at {control}: {}", cli::chain(&e)))?;
     let ruleset = parsed
         .ruleset(&options.environment)
         .map_err(|e| format!("{DEPLOYMENTS_PATH} at {control}: {e}"))?;
-    let sha = commit.id().to_string();
-    let at = ControlCommit {
-        sha: &sha,
-        time: commit.time().seconds(),
-    };
+    let at = ControlCommit { sha: &sha, time };
     Ok(build_bundle(ruleset, at, GitReader { repo }))
+}
+
+fn read_deployments(
+    repo: &Repository,
+    control: &GitRef,
+) -> Result<(Deployments, String, i64), String> {
+    let label = control.as_str();
+    let commit = git::resolve_ref(repo, control).map_err(|e| e.to_string())?;
+    let deployments =
+        git::read_path(repo, &commit, label, DEPLOYMENTS_PATH).map_err(|e| e.to_string())?;
+    let parsed = Deployments::parse(&deployments.source)
+        .map_err(|e| format!("{DEPLOYMENTS_PATH} at {label}: {}", cli::chain(&e)))?;
+    Ok((parsed, commit.id().to_string(), commit.time().seconds()))
 }
 
 /// The core's reads, served from the repository: a target through its ref, a concept at the

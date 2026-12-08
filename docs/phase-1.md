@@ -15,7 +15,7 @@ Task numbers here predate the issues and are offset by one — use this table:
 | 5 · Undefined and missing-input policy | [#4](https://github.com/netsirius/promptfs/issues/4) | done |
 | 6 · Router | [#5](https://github.com/netsirius/promptfs/issues/5) | done |
 | 7 · git2 | [#6](https://github.com/netsirius/promptfs/issues/6) | done |
-| 8 · axum | [#7](https://github.com/netsirius/promptfs/issues/7) | todo |
+| 8 · axum | [#7](https://github.com/netsirius/promptfs/issues/7) | done |
 | 9 · Fixtures and tests | [#8](https://github.com/netsirius/promptfs/issues/8) | todo |
 
 ## Protocol
@@ -259,10 +259,13 @@ raw SHA~~ (dropped, see D-051), with a fixture for each.
 
 ### 8 · axum — the render endpoint
 
-**Owner:** Héctor writes the handler, agent writes the wiring  ·  **Status:** todo
+**Owner:** Héctor writes the handler, agent writes the wiring  ·  **Status:** done
 **Crate:** `promptfs` · **Invariants:** 2, 6 · **Depends on:** 4, 6, 7
 
 `POST /v1/prompts/render` — request in, rendered result out.
+
+**Progress.** `promptfs serve` serves `POST /v1/prompts/render` from startup-built bundles loaded
+into `LoadedBundle` (D-052), on loopback only (`127.0.0.1`).
 
 **Gap:** the handler body.
 

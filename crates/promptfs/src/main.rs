@@ -16,6 +16,10 @@ mod eval;
 mod git;
 mod import;
 pub mod rollout;
+#[cfg(feature = "server")]
+mod serve;
+#[cfg(test)]
+mod test_repo;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
