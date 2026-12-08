@@ -68,9 +68,10 @@ loads, and every command but `serve` runs offline against a checkout.
       cannot be converted faithfully is refused by name and line. Prompty
       samples become an .eval.yaml beside the prompt.
 
-  promptfs serve
-      The optional server: REST and MCP for clients with no SDK, live reload
-      over webhook and SSE, the Alertmanager webhook. Not built yet.
+  promptfs serve [--repo DIR] [--control REF] [--port N]
+      Serve POST /v1/prompts/render on 127.0.0.1:PORT (default 8080), from
+      bundles built at startup for every environment in .promptfs/deployments.yaml
+      at REF. Restart to pick up new commits; live reload is not built yet.
 
   promptfs rollback PROMPT --env ENV [--ref REF] [OPTIONS]
       Set the canary's weight to 0 in .promptfs/deployments.yaml: the target
@@ -110,7 +111,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         Some("bundle") => return crate::bundle::run(&args[1..], out, err),
         Some("diff") => return crate::diff::run(&args[1..], out, err),
         Some("import") => return crate::import::run(&args[1..], out, err),
-        Some("serve") => return serve(err),
+        Some("serve") => return serve(&args[1..], err),
         None | Some("-h" | "--help" | "help") => {
             let _ = out.write_all(USAGE.as_bytes());
             return OK;
@@ -148,13 +149,18 @@ impl From<io::Error> for Failure {
 
 /// The server is optional (D-044): a build without the `server` feature says so rather than
 /// pretending the subcommand does not exist.
-fn serve(err: &mut dyn Write) -> i32 {
-    let message = if cfg!(feature = "server") {
-        "promptfs serve: the HTTP server is not built yet (docs/phase-1.md task 8)"
-    } else {
+#[cfg(feature = "server")]
+fn serve(args: &[String], err: &mut dyn Write) -> i32 {
+    crate::serve::run(args, err)
+}
+
+#[cfg(not(feature = "server"))]
+fn serve(args: &[String], err: &mut dyn Write) -> i32 {
+    let _ = args;
+    let _ = writeln!(
+        err,
         "promptfs serve: this build has no server; rebuild with the `server` feature"
-    };
-    let _ = writeln!(err, "{message}");
+    );
     USAGE_ERROR
 }
 

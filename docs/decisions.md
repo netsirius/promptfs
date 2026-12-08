@@ -1569,3 +1569,38 @@ once a wheel ships.
 **Would invalidate this:** teams needing to pin an exact commit without tagging it. Then add
 `commit/<sha>` additively.
 
+---
+
+## D-052 · The server renders from bundles loaded at startup; no Git on the request path
+
+**Date:** 2026-12-08 · **Status:** accepted · **Touches:** architecture §5.2, D-044, D-011, invariants 2, 4, 6, consumer contract
+
+At startup, `promptfs serve` builds one bundle per declared environment through `bundle::build_all`
+— the same builder `promptfs bundle` uses (D-037) — and loads each into `promptfs_core::LoadedBundle`.
+A `POST /v1/prompts/render` request only looks up the environment's `LoadedBundle`, resolves the
+target and renders inline in microseconds. Neither `git2` nor `moka` is touched on the request
+path, and `git2::Repository` (`Send`, not `Sync`) never outlives the startup build. Picking up new
+commits requires restarting the server; phase-2 webhook invalidation will rebuild a fresh
+`LoadedBundle` inside `spawn_blocking` and swap it atomically, never backwards (D-034).
+
+- **Routing key.** Explicit `routing_key` field first; otherwise the trace id from a valid W3C
+  `traceparent` header; otherwise `400` (`missing_routing_key`). Never a random key on HTTP, so
+  retries cannot silently land on another version.
+- **Response and error shape.** The response matches the Python SDK result (`body` or `messages`,
+  `model`, `temperature`, `config`, `prompt`, `environment`, `resolved_ref`, `commit`, `blob`,
+  `bundle_version`, `source`). Errors are JSON: `404` when the environment or prompt is not
+  deployed, `422` for a broken prompt (with `file` and `line`), and `400` for a missing or
+  wrong-typed input (naming the input, never its value).
+
+**Rejected:**
+- *A per-target `moka` cache with `git2` reads on a miss.* Keeps Git and blocking I/O on the
+  request path and introduces a second loading path beside the SDKs' `LoadedBundle`.
+- *Generating a random routing key for HTTP callers.* A retried request could silently switch
+  prompt versions.
+- *Returning only the minimal seven fields (`body`, `model`, `temperature`, `resolved_ref`,
+  `commit`, `bundle_version`, `source`).* HTTP callers would lose `config`, `blob`, `prompt` and
+  `environment`, which SDK callers already receive.
+
+**Would invalidate this:** a repository whose environment bundles do not fit in memory, or one
+where building every environment at startup becomes too slow.
+

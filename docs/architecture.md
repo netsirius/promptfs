@@ -338,18 +338,16 @@ Per call, with no I/O whatsoever:
 For Studio, `curl`, the CI eval runner and languages with no SDK.
 
 1. **Request** — the caller posts the prompt name (`support/classifier`), the environment
-   (`production`), the input variables and a routing key, with a bearer token scoped to that
+   (`production`), the input variables and a routing key (explicit `routing_key` or the W3C
+   `traceparent` trace id; missing both returns 400, D-052), with a bearer token scoped to that
    environment (D-026).
 2. **Canary evaluation** — the Router (in `promptfs-core`) reads the strategy from the
-   in-memory cache of `.promptfs/deployments.yaml` and picks a target. An environment the
-   file does not name, or a prompt with no entry in it, is a 404 naming what was not found
-   (D-022, D-023).
-3. **Source lookup**
-   - Look up the compiled prompt (frontmatter plus Jinja AST) for that target in the Moka
-     cache.
-   - **Cache miss:** `git2` reads the blob from the local bare Git repo (kept in sync via
-     webhooks, polling as fallback), the core splits the frontmatter and compiles the Jinja
-     body into a `minijinja` AST. The result is cached.
+   environment's loaded bundle and picks a target. An environment `deployments.yaml` does not name,
+   or a prompt with no entry in it, is a 404 naming what was not found (D-022, D-023).
+3. **Source lookup** — none on the request path: every target was compiled when the environment's
+   bundle was built and loaded at startup through `LoadedBundle` (the same code an SDK runs), with
+   no `git2` or cache lookup per request. Picking up new commits takes a restart today, and a
+   webhook-driven bundle rebuild and atomic swap in phase 2 (D-052).
 4. **Render & respond** — the same core renders, and the response carries the same fields
    as the in-process path.
 

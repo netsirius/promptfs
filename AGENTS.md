@@ -58,7 +58,8 @@ target, stably and by weight (D-030, D-032). The `promptfs` binary (D-044) has t
 Langfuse prompts into ours (D-046), `bundle`, which builds an SDK's bundle from Git, `eval`, which runs each prompt's `.eval.yaml` cases (D-041), and
 `rollback` / `promote`, which rewrite `deployments.yaml` and publish it through `git2` as a commit
 or a GitHub pull request; the Alertmanager webhook logic behind them is framework-free and waits
-for the HTTP server (D-042). No `axum` yet.
+to be wired into HTTP routes (D-042). `axum` has landed: `promptfs serve` exposes
+`POST /v1/prompts/render` on loopback from bundles built and loaded at startup (D-052).
 Everything else below is decided but not built — this file records decisions already made
 so agents don't re-litigate them. Full spec, pipelines and rationale:
 [`docs/architecture.md`](docs/architecture.md) — read it on demand, not by default.
@@ -231,8 +232,7 @@ Equally public, and equally unchangeable once a wheel is on PyPI. Full detail in
 
 ## Commands
 
-The three `cargo` checks run today and must stay green. `promptfs serve` says it is not built
-until task 8 lands; the Studio commands are phase 3.
+The three `cargo` checks run today and must stay green; the Studio commands are phase 3.
 
 ```bash
 cargo test --workspace
@@ -241,7 +241,7 @@ cargo fmt
 
 cargo install --path crates/promptfs                         # the `promptfs` binary
 cargo run -p promptfs -- bundle --env production --out bundle.json  # D-044
-cargo run -p promptfs -- serve                               # optional server, task 8
+cargo run -p promptfs -- serve                               # optional server (D-044, D-052)
 cargo run -p promptfs -- check DIR                    # compile every prompt (D-036)
 cargo run -p promptfs -- render FILE --vars-file v.json [--messages]
 cargo run -p promptfs -- eval DIR [--junit j.xml] [--json r.json] [--live]  # D-041
