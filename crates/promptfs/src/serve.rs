@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{Json, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::body::Bytes;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Json, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use git2::Repository;
 use promptfs_core::bundle::RenderError;
-use promptfs_core::{BundlePrompt, GitRef, LoadedBundle, PromptError, RoutingKey};
+use promptfs_core::{BUNDLE_FORMAT, BundlePrompt, GitRef, LoadedBundle, PromptError, RoutingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::bundle;
@@ -30,7 +31,13 @@ struct Options {
 }
 
 pub(crate) struct AppState {
-    bundles: HashMap<String, LoadedBundle>,
+    bundles: HashMap<String, EnvBundle>,
+}
+
+struct EnvBundle {
+    loaded: LoadedBundle,
+    json: Bytes,
+    etag: HeaderValue,
 }
 
 /// Starts the loopback HTTP server from bundles built at startup.
@@ -160,8 +167,14 @@ fn load_state_with_summary(
                 ));
             }
         }
+        let json = Bytes::from(bundle::to_json(&b));
+        let etag = HeaderValue::from_str(&format!("\"{}\"", b.version))
+            .map_err(|e| format!("invalid bundle etag: {e}"))?;
         let loaded = LoadedBundle::load(b).map_err(|e| e.to_string())?;
-        bundles.insert(loaded.environment().to_string(), loaded);
+        bundles.insert(
+            loaded.environment().to_string(),
+            EnvBundle { loaded, json, etag },
+        );
     }
     // Repository is dropped here; it is not Sync and never serves a request (D-052).
     Ok((AppState { bundles }, summaries))
@@ -170,7 +183,14 @@ fn load_state_with_summary(
 pub(crate) fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/prompts/render", post(render))
+        .route("/v1/bundle", get(bundle))
         .with_state(state)
+}
+
+#[derive(Deserialize)]
+struct BundleQuery {
+    env: Option<String>,
+    format: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -328,16 +348,20 @@ async fn render(
         )
     })?;
 
-    let bundle = state.bundles.get(&req.env).ok_or_else(|| {
-        ApiError::simple(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            format!(
-                "environment {} is not declared in .promptfs/deployments.yaml",
-                req.env
-            ),
-        )
-    })?;
+    let bundle = &state
+        .bundles
+        .get(&req.env)
+        .ok_or_else(|| {
+            ApiError::simple(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!(
+                    "environment {} is not declared in .promptfs/deployments.yaml",
+                    req.env
+                ),
+            )
+        })?
+        .loaded;
 
     let key = req
         .routing_key
@@ -428,6 +452,90 @@ fn trace_id(headers: &HeaderMap) -> Option<&str> {
         return None;
     }
     Some(trace)
+}
+
+async fn bundle(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    query: Result<Query<BundleQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        ApiError::simple(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "invalid query parameters",
+        )
+    })?;
+    let env = query
+        .env
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| {
+            ApiError::simple(StatusCode::BAD_REQUEST, "bad_request", "env is required")
+        })?;
+
+    if let Some(raw) = query.format.as_deref() {
+        // The client asks for the highest format it reads, and the server serves the highest
+        // both support (architecture §5.3, D-053).
+        if raw.parse::<u32>().ok().filter(|&n| n >= 1).is_none() {
+            return Err(ApiError::simple(
+                StatusCode::BAD_REQUEST,
+                "unsupported_format",
+                format!(
+                    "format must be a positive integer; this server serves format {BUNDLE_FORMAT}"
+                ),
+            ));
+        }
+    }
+
+    let env_bundle = state.bundles.get(env).ok_or_else(|| {
+        ApiError::simple(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("environment {env} is not declared in .promptfs/deployments.yaml"),
+        )
+    })?;
+
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|h| etag_matches(h, &env_bundle.etag))
+    {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, env_bundle.etag.clone()),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+            ],
+        )
+            .into_response());
+    }
+
+    // Bytes::clone is a refcount bump, not a copy.
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+            (header::ETAG, env_bundle.etag.clone()),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+        ],
+        env_bundle.json.clone(),
+    )
+        .into_response())
+}
+
+fn etag_matches(header: &HeaderValue, etag: &HeaderValue) -> bool {
+    let Ok(raw) = header.to_str() else {
+        return false;
+    };
+    let Ok(target) = etag.to_str() else {
+        return false;
+    };
+    raw.split(',')
+        .map(str::trim)
+        .any(|entry| entry == "*" || entry == target || entry.strip_prefix("W/") == Some(target))
 }
 
 #[cfg(test)]

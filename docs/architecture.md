@@ -359,12 +359,13 @@ Public and effectively frozen once a wheel is on PyPI.
 
 #### The bundle
 
-`GET /v1/bundle?env=<env>&format=<n>` returns the ruleset for one environment together with
+`GET /v1/bundle?env=<env>[&format=<n>]` returns the ruleset for one environment together with
 the source of every **active target** in it. Whole environment at once — typically under
 200 KB — rather than lazily per prompt: it makes cold start trivially correct and makes the
-build-time snapshot a single file. An optional namespace filter exists for large repos.
-The request carries a bearer token scoped to that environment (D-026), and an environment
-`deployments.yaml` does not name is a 404 (D-022).
+build-time snapshot a single file. `format` is optional (absent serves the current format; `0` or a
+non-number is 400, D-053), a matching `If-None-Match` gets `304`, and an optional namespace filter
+is planned, additively (D-053). The request carries a bearer token scoped to that environment
+(D-026), and an environment `deployments.yaml` does not name is a 404 (D-022).
 
 ```jsonc
 {

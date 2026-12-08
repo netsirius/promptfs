@@ -59,7 +59,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
     };
 
-    let json = serde_json::to_string_pretty(&bundle).unwrap_or_default() + "\n";
+    let json = to_json(&bundle);
     let written = match options.out.as_deref() {
         None | Some("-") => out.write_all(json.as_bytes()),
         Some(path) => fs::write(path, &json),
@@ -98,6 +98,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         let _ = writeln!(err, "{}", broken.join("\n"));
         INVALID
     }
+}
+
+/// The exact bytes `promptfs bundle` writes and `GET /v1/bundle` serves (D-037).
+pub fn to_json(bundle: &promptfs_core::Bundle) -> String {
+    serde_json::to_string_pretty(bundle).unwrap_or_default() + "\n"
 }
 
 /// Builds one bundle per declared environment at `control`. Used by `promptfs serve` so the
