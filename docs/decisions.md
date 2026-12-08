@@ -1604,3 +1604,32 @@ commits requires restarting the server; phase-2 webhook invalidation will rebuil
 **Would invalidate this:** a repository whose environment bundles do not fit in memory, or one
 where building every environment at startup becomes too slow.
 
+---
+
+## D-053 · `GET /v1/bundle`: startup bytes, quoted-version ETag, optional `format`
+
+**Date:** 2026-12-08 · **Status:** accepted · **Touches:** consumer contract, architecture §5.3, D-037, D-052, D-026, D-008
+
+`GET /v1/bundle?env=<env>[&format=<n>]` serves the exact bytes `promptfs bundle` writes (both call
+`bundle::to_json`, D-037), pre-built at startup per environment (D-052).
+
+- **`env`.** Required; missing or empty is `400`. An environment `deployments.yaml` does not declare
+  is `404`.
+- **`format`.** Optional; when omitted, the server returns `BUNDLE_FORMAT` (currently `1`).
+  When present, any integer `>= 1` serves `min(n, BUNDLE_FORMAT)`; `0` or a non-integer is `400`
+  (`unsupported_format`).
+- **ETag and conditional GET.** Responses carry `ETag: "<version>"` (strong, quoted) and
+  `Cache-Control: no-cache`. A request whose `If-None-Match` matches (exact, `W/` weak form,
+  comma-separated list, or `*`) returns `304 Not Modified` with an empty body.
+- **Scope.** No `?namespace=` filter and no authentication yet (loopback only, D-026); both are
+  additive later.
+
+**Rejected:**
+- *Requiring `format` on every request.* Penalises `curl` and simple callers while only one bundle
+  format exists.
+- *A weak ETag (`W/"…"`).* The served bytes are exact and deterministic, not a semantic equivalent.
+- *Adding `?namespace=` now.* Additive later without breaking clients, with no current caller.
+
+**Would invalidate this:** a second bundle format (the server would keep one serialized payload per
+supported format), or proxies that ignore `Cache-Control: no-cache`.
+

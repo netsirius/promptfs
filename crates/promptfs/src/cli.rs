@@ -69,9 +69,10 @@ loads, and every command but `serve` runs offline against a checkout.
       samples become an .eval.yaml beside the prompt.
 
   promptfs serve [--repo DIR] [--control REF] [--port N]
-      Serve POST /v1/prompts/render on 127.0.0.1:PORT (default 8080), from
-      bundles built at startup for every environment in .promptfs/deployments.yaml
-      at REF. Restart to pick up new commits; live reload is not built yet.
+      Serve POST /v1/prompts/render and GET /v1/bundle on 127.0.0.1:PORT
+      (default 8080), from bundles built at startup for every environment in
+      .promptfs/deployments.yaml at REF. Restart to pick up new commits; live
+      reload is not built yet.
 
   promptfs rollback PROMPT --env ENV [--ref REF] [OPTIONS]
       Set the canary's weight to 0 in .promptfs/deployments.yaml: the target

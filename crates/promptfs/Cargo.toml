@@ -37,7 +37,7 @@ thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 
 # Optional HTTP server (`promptfs serve`), compiled only when `server` is on (D-044).
-axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
 # Async runtime for `promptfs serve` only; never linked by `promptfs-core` or `--no-default-features`.
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net"] }
 
